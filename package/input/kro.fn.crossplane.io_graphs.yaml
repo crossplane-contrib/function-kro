@@ -1,0 +1,207 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: graphs.kro.fn.crossplane.io
+spec:
+  group: kro.fn.crossplane.io
+  names:
+    categories:
+    - crossplane
+    kind: Graph
+    listKind: GraphList
+    plural: graphs
+    singular: graph
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Graph can be used to provide input to this Function. It mirrors KRO's Graph
+          API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          nodes:
+            description: The nodes that are part of the Graph.
+            items:
+              description: |-
+                Node is a single composable unit within a Graph. Each Node carries exactly
+                one of the type-discriminating fields (Template, Ref, Def, Patch, Graph)
+                which determines its behavior. Node IDs are the handles other nodes use to
+                reference it via CEL expressions.
+              properties:
+                def:
+                  description: |-
+                    Def introduces raw data into scope without reading or writing any
+                    Kubernetes resource. The value is a free-form object whose fields may
+                    contain CEL expressions.
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                forEach:
+                  description: |-
+                    ForEach expands this node into a collection. Each entry binds a
+                    variable name to a CEL expression that evaluates to an array; the
+                    controller produces one instance per element. Multiple dimensions form
+                    the cartesian product of their bindings.
+                  items:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      ForEachDimension defines a single expansion axis in a forEach block.
+                      Each dimension is a map with exactly one entry where the key is the variable name
+                      and the value is the CEL expression. Example: {"region": "${schema.spec.regions}"}
+                      Multiple dimensions create a cartesian product of expansions.
+                    maxProperties: 1
+                    minProperties: 1
+                    type: object
+                  type: array
+                graph:
+                  description: |-
+                    Graph nests another Graph as a child scope under this node's ID. The
+                    child's nodes form a lexical frame: they may reference this Graph's
+                    nodes (capture) and shadow their names, but a single CEL expression may
+                    not mix the two scopes — it references one frame or the other. The
+                    child's node outputs are addressable under this node's ID, e.g.
+                    `${nodeID.childNode.field}`. Nesting has no depth limit. The payload is
+                    a GraphSpec (a `nodes:` list); it is parsed at compile time, so the CRD
+                    stores it as an opaque object.
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                id:
+                  description: |-
+                    ID is the handle that other nodes use to reference this node from CEL
+                    expressions. Must be alphanumeric (case-insensitive) and unique within
+                    the Graph.
+                  pattern: ^[A-Za-z][A-Za-z0-9]*$
+                  type: string
+                includeWhen:
+                  description: |-
+                    IncludeWhen is a list of CEL expressions that must all evaluate to
+                    true for this node to be applied. Evaluated against scope before
+                    apply, so expressions may reference upstream nodes. When any is
+                    false the node is skipped entirely — no resolve, no apply, no scope
+                    publication. The skip is contagious: nodes depending on a skipped
+                    node are themselves skipped (not evaluated, no error), so a disabled
+                    branch prunes cleanly instead of breaking its dependents.
+                  items:
+                    type: string
+                  type: array
+                patch:
+                  description: |-
+                    Patch contributes fields to a resource this node does not own,
+                    authored as a raw partial manifest exactly like Template (apiVersion,
+                    kind, metadata.name required, metadata.namespace optional, plus the
+                    contributed fields). The target identified by apiVersion, kind, and
+                    metadata.name (+ namespace) must already exist; the node applies the
+                    contributed fields under a dedicated field manager (server-side apply)
+                    without taking ownership of the whole object. On prune the
+                    contributed fields are released — the field manager relinquishes them
+                    — but the target object is never deleted.
+
+                    The target subresource is derived from field presence rather than
+                    declared explicitly: a top-level `status` key routes the apply
+                    through the status subresource, while any other top-level key (or any
+                    metadata field beyond name/namespace) routes to the main resource. A
+                    single patch node may not mix status fields with main-resource
+                    fields, and it must contribute at least one field beyond identity.
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                readyWhen:
+                  description: |-
+                    ReadyWhen is a list of CEL expressions that must all evaluate to
+                    true for this node to be considered ready. Evaluated against scope
+                    after the node has been applied and its value published, so
+                    expressions typically reference the node's own published state
+                    (e.g. `cluster.status.phase == 'Active'`). Empty means the node is
+                    ready as soon as it is applied. For collection nodes (forEach) each
+                    expression is evaluated once per item with `each` bound to that item,
+                    and the node is ready only when every item satisfies every expression
+                    (use `each`, not an aggregate over the node's own name):
+                        readyWhen: [ "${each.status.phase == 'Running'}" ]
+                  items:
+                    type: string
+                  type: array
+                ref:
+                  description: |-
+                    Ref imports a resource that exists outside this Graph into scope. The
+                    referenced resource is read-only; its fields become available to other
+                    nodes through CEL expressions.
+                  properties:
+                    apiVersion:
+                      description: |-
+                        APIVersion is the API version of the external resource.
+                        Example: "v1" for core resources, "apps/v1" for Deployments.
+                      type: string
+                    kind:
+                      description: |-
+                        Kind is the kind of the external resource.
+                        Example: "Service", "ConfigMap", "Deployment".
+                      type: string
+                    metadata:
+                      description: Metadata contains the name and optional namespace
+                        of the external resource.
+                      properties:
+                        name:
+                          description: |-
+                            Name is the name of the external resource to reference.
+                            Mutually exclusive with Selector.
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace is the namespace of the external resource.
+                            For single external refs (Name), defaults to the instance's namespace.
+                            For external collections (Selector), empty means list across all namespaces.
+                          type: string
+                        selector:
+                          description: |-
+                            Selector is a label selector for collection external references.
+                            When set, all resources matching the selector are included.
+                            The selector may be a literal Kubernetes [metav1.LabelSelector] object or a full CEL
+                            expression that resolves to one at reconcile time.
+
+                            Mutually exclusive with Name.
+                          x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                  required:
+                  - apiVersion
+                  - kind
+                  - metadata
+                  type: object
+                template:
+                  description: |-
+                    Template declares that this node creates and manages a Kubernetes
+                    resource. The controller applies the resource on create and on change,
+                    and deletes it on prune.
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+              required:
+              - id
+              type: object
+              x-kubernetes-validations:
+              - message: exactly one of template, ref, def, graph, patch must be set
+                rule: '[has(self.template), has(self.ref), has(self.def), has(self.graph),
+                  has(self.patch)].exists_one(x, x)'
+            type: array
+        type: object
+    served: true
+    storage: true

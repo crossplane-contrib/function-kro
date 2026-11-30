@@ -2,7 +2,7 @@
 
 These examples demonstrate the key capabilities of `function-kro`, from basic resource
 dependencies through conditional creation, readiness checks, external references,
-collections, field omission, core Kubernetes resources, composing a Kubernetes application, reading the function context, setting custom conditions, and collection size limits.
+collections, field omission, core Kubernetes resources, composing a Kubernetes application, reading the function context, setting custom conditions, collection size limits, and kro's Graph API.
 
 ## Pre-Requisites
 
@@ -595,4 +595,81 @@ kubectl get managed
 ```shell
 kubectl delete -f collection-limits/composition.yaml
 kubectl delete -f collection-limits/xrd.yaml
+```
+
+## Graph Example
+
+This example composes a two-tier web app from a `Graph` input, which mirrors
+kro's [Graph API](https://kro.run/docs/concepts/graph/overview) instead of a
+ResourceGraphDefinition. A `WebApp` XR composes a frontend and a backend, each a
+workload and a Service, using the node kinds an RGD doesn't have:
+
+- A `def` node works out replicas and memory for the environment once: 1 replica
+  and 128Mi for `dev`, 3 replicas and 512Mi for `prod`. Both tiers read it.
+- The `backend` and `frontend` tiers are each a nested `graph` with a `workload`
+  and a `service`. The frontend reads the backend's Service name as
+  `${backend.service.metadata.name}`, so it waits until the backend is ready.
+- The backend's `kind` is a CEL expression: a `StatefulSet` when
+  `spec.backend.stateful` is true, otherwise a `Deployment`.
+- Two `patch` nodes set the WebApp's status, one per tier. A function can only
+  set its XR's status, so that's the only kind of patch function-kro allows.
+
+Crossplane can manage Deployments and Services out of the box, but not
+StatefulSets, so grant it access first. This example needs no cloud provider or
+credentials.
+```shell
+kubectl apply -f graph/rbac.yaml
+```
+
+Create the `WebApp` XRD and composition:
+```shell
+kubectl apply -f graph/xrd.yaml
+kubectl apply -f graph/composition.yaml
+```
+
+Create a `WebApp` instance with a stateful backend in `dev`:
+```shell
+kubectl apply -f graph/xr.yaml
+```
+
+Watch the backend come up first, then the frontend, until the `WebApp` is ready:
+```shell
+crossplane resource trace -w webapp.example.crossplane.io/my-webapp
+```
+
+Each composed resource is named after its graph and node, like
+`backend-workload` and `frontend-service`. The backend is a `StatefulSet`, and
+both tiers have the `dev` sizing:
+```shell
+kubectl get statefulset,deployment,service -l example.crossplane.io/app=my-webapp -o custom-columns='KIND:.kind,RESOURCE-NAME:.metadata.annotations.crossplane\.io/composition-resource-name,REPLICAS:.spec.replicas,MEMORY:.spec.template.spec.containers[0].resources.limits.memory'
+```
+
+The status patches report the backend's kind and both Services' cluster IPs:
+```shell
+kubectl get webapp.example.crossplane.io/my-webapp -o json | jq '.status | {backendKind, backendAddress, frontendAddress}'
+```
+
+Switch the `WebApp` to `prod`:
+```shell
+kubectl patch webapp.example.crossplane.io/my-webapp --type=merge -p '{"spec":{"environment":"prod"}}'
+```
+
+The `def` node now gives both tiers 3 replicas and 512Mi. While the backend
+scales up, the frontend waits on it, but its existing resources stay in place,
+and so does the WebApp's status:
+```shell
+kubectl get statefulset,deployment -l example.crossplane.io/app=my-webapp -o custom-columns='KIND:.kind,RESOURCE-NAME:.metadata.annotations.crossplane\.io/composition-resource-name,REPLICAS:.spec.replicas,MEMORY:.spec.template.spec.containers[0].resources.limits.memory'
+```
+
+### Clean-up
+
+```shell
+kubectl delete -f graph/xr.yaml
+kubectl get statefulset,deployment,service -l crossplane.io/composite=my-webapp
+```
+
+```shell
+kubectl delete -f graph/composition.yaml
+kubectl delete -f graph/xrd.yaml
+kubectl delete -f graph/rbac.yaml
 ```

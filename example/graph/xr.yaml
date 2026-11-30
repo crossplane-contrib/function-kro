@@ -1,0 +1,12 @@
+apiVersion: example.crossplane.io/v1
+kind: WebApp
+metadata:
+  namespace: default
+  name: my-webapp
+spec:
+  environment: dev
+  frontend:
+    image: nginx
+  backend:
+    image: nginx
+    stateful: true

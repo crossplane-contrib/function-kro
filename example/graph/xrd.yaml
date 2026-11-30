@@ -1,0 +1,63 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: webapps.example.crossplane.io
+spec:
+  scope: Namespaced
+  group: example.crossplane.io
+  names:
+    kind: WebApp
+    plural: webapps
+  versions:
+  - name: v1
+    served: true
+    referenceable: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              environment:
+                description: Where the app runs. Production gets more replicas and memory.
+                type: string
+                enum:
+                - dev
+                - prod
+                default: dev
+              frontend:
+                type: object
+                properties:
+                  image:
+                    description: The frontend's OCI container image.
+                    type: string
+                required:
+                - image
+              backend:
+                type: object
+                properties:
+                  image:
+                    description: The backend's OCI container image.
+                    type: string
+                  stateful:
+                    description: Run the backend as a StatefulSet, so its pods keep stable names, instead of a Deployment.
+                    type: boolean
+                    default: false
+                required:
+                - image
+            required:
+            - frontend
+            - backend
+          status:
+            type: object
+            properties:
+              frontendAddress:
+                description: The frontend Service's cluster IP.
+                type: string
+              backendAddress:
+                description: The backend Service's cluster IP.
+                type: string
+              backendKind:
+                description: The kind of workload the backend runs as.
+                type: string

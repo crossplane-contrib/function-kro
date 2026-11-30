@@ -34,6 +34,8 @@ function-kro imports the rgdadapter, compiler and runtime unmodified as the Go m
 
 Upstream's rgdadapter types the `schema` variable from the RGD's SimpleSchema. We have the XR's OpenAPI schema from Crossplane instead, so `engine.go` wraps the compiler we pass to the rgdadapter and overrides the `schema` node's type with it.
 
+The function takes two inputs. A `ResourceGraph` mirrors kro's ResourceGraphDefinition and goes through the rgdadapter. A `Graph` mirrors kro's Graph API, with `def`, `patch` and nested `graph` nodes and CEL in `apiVersion` and `kind`. `engine.go`'s `newRuntime` adds the XR to a Graph as a `schema` def node, as the rgdadapter does for an RGD, and compiles it with the same compiler.
+
 `patches/v0.10.0_PATCHES.md` documents every change we make to upstream code, and `./scripts/diff-upstream-kro.sh` shows them. The "Vendoring Rules" section of `patches/UPGRADE_PROCESS.md` says when to vendor an upstream package, and where code that repeats upstream logic may live.
 
 ### Request Processing Flow
@@ -44,12 +46,14 @@ Crossplane RunFunctionRequest
 ┌──────────────────────────────────────────────────────────────────┐
 │ fn.go: RunFunction()                                             │
 │                                                                  │
-│  1. Parse ResourceGraph input                                    │
-│  2. Request schemas (requireSchemas → buildResolver)             │
-│  3. Wrap the input as an upstream ResourceGraphDefinition        │
-│     (engine.go: resourceGraphDefinition)                         │
-│  4. Translate, compile and build the runtime with upstream's     │
-│     rgdadapter.BuildRuntimeForInstance, typed from the XR schema │
+│  1. Parse the ResourceGraph or Graph input (getInput)            │
+│  2. Get the input's nodes. A Graph's are used as they are. A     │
+│     ResourceGraph is wrapped as an upstream RGD and translated   │
+│     (engine.go: resourceGraphDefinition, fn.go: graphNodes)      │
+│  3. Request schemas (requireSchemas → buildResolver)             │
+│  4. Compile and build the runtime (engine.go: newRuntime),       │
+│     typed from the XR schema: a ResourceGraph through upstream's │
+│     rgdadapter.BuildRuntimeForInstance, a Graph directly         │
 │     - XR schema gets a `context` property for schema.context     │
 │     - schema node rendered from an XR copy with the context set  │
 │  5. Gather external resources Crossplane fetched, and group      │
@@ -62,8 +66,8 @@ Crossplane RunFunctionRequest
 │       external refs, publish observed state into scope           │
 │     - CheckReadiness                                             │
 │     - keep existing resources that can't be processed this run   │
-│  7. Build XR status from the status node, and set author         │
-│     conditions (runtime.newCondition) on the XR                  │
+│  7. Build XR status from patches to the XR's status, and set     │
+│     author conditions (runtime.newCondition) on the XR           │
 └──────────────────────────────────────────────────────────────────┘
     ↓
 Crossplane RunFunctionResponse (desired resources + XR status)
@@ -73,8 +77,9 @@ Crossplane RunFunctionResponse (desired resources + XR status)
 
 ```
 fn.go                         Function entry point, schema resolution, observed grouping
-engine.go                     Input wrapping, REST mapper, schema resolver, and the
-                              compiler wrapper that types `schema` from the XR's schema
+engine.go                     Input wrapping, building the runtime, walking nodes,
+                              REST mapper, schema resolver, and the compiler wrapper
+                              that types `schema` from the XR's schema
 kro/graphengine/executor/     Upstream's executor, vendored and adapted
     ├── simple.go                The node walk (upstream, lightly patched)
     ├── executor.go              Types and errors (identical to upstream)
@@ -97,7 +102,7 @@ function-kro/
 ├── spec-desired-ssa.md      # SSA design spec (historical — see note in Design Decisions)
 │
 ├── kro/graphengine/         # Vendored upstream executor, adapted for Crossplane
-├── input/v1alpha1/          # Input API definitions (ResourceGraph type)
+├── input/v1alpha1/          # Input API definitions (ResourceGraph and Graph types)
 ├── internal/schemaresolver/ # Schema resolution from Crossplane-provided schemas or CRDs
 ├── schemas/                 # Generated OpenAPI definitions for built-in Kubernetes types
 │
@@ -106,7 +111,7 @@ function-kro/
 │   ├── UPSTREAM_DIFFERENCES.md # How function-kro behaves differently from kro
 │   └── v0.10.0_PATCHES.md   # Current adaptation reference (v0.10.0 baseline)
 ├── package/                 # Crossplane package definition
-├── example/                 # Usage examples (basic, collections, conditionals, externalref, readiness, omit, core, app, context, conditions, collection-limits)
+├── example/                 # Usage examples (basic, collections, conditionals, externalref, readiness, omit, core, app, context, conditions, collection-limits, graph)
 ├── scripts/                 # Build scripts (build-local.sh, diff-upstream-kro.sh)
 └── Dockerfile               # Production build
 ```
@@ -115,7 +120,7 @@ function-kro/
 
 ### ResourceGraph Input
 
-The function receives a `ResourceGraph` as input containing:
+The function receives either a `ResourceGraph` or a `Graph` as input. A `ResourceGraph` contains:
 
 ```go
 type ResourceGraph struct {
@@ -135,14 +140,32 @@ type Resource struct {
 type ForEachDimension map[string]string  // iterator variable name → CEL list expression
 ```
 
+### Graph Input
+
+A `Graph` mirrors kro's Graph API. Its `nodes` are kro's own `Node` type, so each node has one of `template`, `ref`, `def`, `patch` or `graph`, plus `readyWhen`, `includeWhen` and `forEach`:
+
+```go
+type Graph struct {
+    Nodes []v1alpha1.Node  // kro's Graph nodes
+}
+```
+
+What differs from a kro Graph:
+
+- The XR is a node named `schema`, so a Graph reads it as `${schema.spec...}`, like a ResourceGraph.
+- A `patch` can only set the XR's status. A function can't patch anything else.
+
+A Graph allows CEL in `apiVersion` and `kind`, as kro's does. A ResourceGraph rejects it, as kro does for an RGD.
+
 ### Node Kinds
 
 Upstream's compiler gives each node a kind that determines how the walk handles it:
 
-- **Def** (`schema`): the XR itself, exposed to CEL as `${schema}`.
+- **Def**: a value computed once for other nodes to read. The XR itself is the `schema` def, exposed to CEL as `${schema}`.
 - **Template**: a resource we render and return as a desired composed resource. A template with `forEach` is a collection, named `{id}-{metadata.name}` in composed output (e.g., `subnets-my-app-us-east-1`).
 - **Ref**: an `externalRef`. We ask Crossplane to fetch it and never return it as desired. A ref with a selector is a collection of whatever matches.
-- **Patch** (`instance`): the XR's status, rendered from the ResourceGraph's status block. Fields whose data is pending are left out.
+- **Patch**: the XR's status. For a ResourceGraph it's the `instance` node the rgdadapter renders from the status block, and fields whose data is pending are left out. A Graph can have its own patches to the XR's status, and they're merged.
+- **Graph**: a nested graph, only in a Graph input. Its nodes are named after their path, joined by `-` (e.g., `backend-cm`, see `ComposedName`), for composed resources and external ref requirements alike.
 
 See `applyNodeByKind` in `kro/graphengine/executor/simple.go` for how each kind is handled, and `crossplane.go` beside it for the Crossplane-specific parts.
 
@@ -284,7 +307,7 @@ Resources with `forEach` expand into multiple composed resources at runtime:
 - Upstream's runtime expands forEach dimensions (cartesian product) when a collection node is resolved
 - `emitTemplate` (`kro/graphengine/executor/crossplane.go`) labels each item with `kro.run/collection-index` and names it `{id}-{metadata.name}` in composed resources (e.g., `subnets-my-app-us-east-1`)
 - Collection `readyWhen` uses the `each` variable to evaluate per-item readiness. A collection isn't ready until every rendered item is observed.
-- `fn.go:groupObservedByNodeID` matches observed composed resources back to collection nodes by the `kro.run/collection-index` label and the composed resource name prefix
+- `fn.go:groupObservedByNodeID` matches observed composed resources back to nodes with `templateNodeFor`, which reads the composed resource name from the left: node IDs are only letters and digits, so each `-` ends a node ID. A collection item must also have the `kro.run/collection-index` label
 
 ### External References
 
@@ -309,7 +332,7 @@ ExternalRef resources reference existing cluster resources without creating them
 
 ### Server-Side Apply (SSA) Compatibility
 
-Desired composed resources contain only the fields their templates render, so we never claim ownership of provider-defaulted fields during SSA. The desired XR contains only the status fields the ResourceGraph declares and could resolve. See `spec-desired-ssa.md` for the original design spec (note: the spec references older API names like `GetRenderedResource`; the implementation evolved since).
+Desired composed resources contain only the fields their templates render, so we never claim ownership of provider-defaulted fields during SSA. The desired XR contains only the status fields the input declares and could resolve. See `spec-desired-ssa.md` for the original design spec (note: the spec references older API names like `GetRenderedResource`; the implementation evolved since).
 
 ### Two-Path Schema Resolution
 

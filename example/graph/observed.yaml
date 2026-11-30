@@ -1,0 +1,57 @@
+# Observed state for `crossplane render --observed-resources`. Both tiers'
+# workloads report all their replicas ready, and both Services report a
+# clusterIP. Supplying these satisfies every readyWhen and fills in the
+# WebApp's status. Resources in a nested graph match their nodes by the
+# crossplane.io/composition-resource-name annotation, which is the graph's ID
+# and the node's ID joined by "-", like backend-workload.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: my-webapp-ec67b846ad00
+  namespace: default
+  annotations:
+    crossplane.io/composition-resource-name: backend-workload
+  labels:
+    crossplane.io/composite: my-webapp
+spec:
+  replicas: 1
+status:
+  readyReplicas: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-webapp-fa1c02d62f27
+  namespace: default
+  annotations:
+    crossplane.io/composition-resource-name: backend-service
+  labels:
+    crossplane.io/composite: my-webapp
+spec:
+  clusterIP: 10.96.10.20
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-webapp-1b3c5d7e9f00
+  namespace: default
+  annotations:
+    crossplane.io/composition-resource-name: frontend-workload
+  labels:
+    crossplane.io/composite: my-webapp
+spec:
+  replicas: 1
+status:
+  readyReplicas: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-webapp-2a4c6e8f0b11
+  namespace: default
+  annotations:
+    crossplane.io/composition-resource-name: frontend-service
+  labels:
+    crossplane.io/composite: my-webapp
+spec:
+  clusterIP: 10.96.10.30

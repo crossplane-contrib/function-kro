@@ -458,7 +458,7 @@ func (s *Simple) applyNodeByKind(
 		}
 		publishScope(rt, n, n.Observed())
 	case compiler.NodeKindPatch:
-		contributions, err := s.capturePatch(n, desired)
+		contributions, err := s.capturePatch(desired)
 		// Record whatever landed before any error so tracking never loses a
 		// contribution that actually reached the cluster (a forEach patch may
 		// fail partway through).
@@ -1261,7 +1261,7 @@ func (s *Simple) applyRef(ctx context.Context, w watchrouter.Watcher, rt *runtim
 	live := &unstructured.Unstructured{}
 	live.SetGroupVersionKind(ref.GroupVersionKind())
 	key := client.ObjectKey{Namespace: ref.GetNamespace(), Name: ref.GetName()}
-	if err := s.Crossplane.Get(n.ID(), key, live); err != nil {
+	if err := s.Crossplane.Get(s.nameFor(n), key, live); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("external ref %s %q not found: %w", ref.GetKind(), key, ErrNotReady)
 		}
@@ -1342,7 +1342,7 @@ func (s *Simple) applyRefCollection(ctx context.Context, w watchrouter.Watcher, 
 	if ns != "" {
 		opts = append(opts, client.InNamespace(ns))
 	}
-	if err := s.Crossplane.List(n.ID(), list, opts...); err != nil {
+	if err := s.Crossplane.List(s.nameFor(n), list, opts...); err != nil {
 		return nil, fmt.Errorf("list external collection %q (%s): %w", n.ID(), gvr.String(), err)
 	}
 
