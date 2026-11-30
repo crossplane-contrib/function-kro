@@ -5866,7 +5866,7 @@ func TestRunFunction(t *testing.T) {
 					},
 					Results: []*fnv1.Result{{
 						Severity: fnv1.Severity_SEVERITY_FATAL,
-						Message:  `apply "configs": resource "configs": collection items v1/ConfigMap/team-a/app-config and v1/ConfigMap/team-b/app-config would both be composed as "configs-app-config"; give each item a unique metadata.name`,
+						Message:  `apply "configs": resource "configs": collection items v1/ConfigMap/team-a/app-config and v1/ConfigMap/team-b/app-config would both get composed resource name "configs-app-config"; give each item a unique metadata.name`,
 						Target:   fnv1.Target_TARGET_COMPOSITE.Enum(),
 					}},
 				},
