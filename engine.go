@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/kubernetes-sigs/kro/api/v1alpha1"
 	"github.com/kubernetes-sigs/kro/pkg/cel"
 	kroschema "github.com/kubernetes-sigs/kro/pkg/graph/schema"
 	"github.com/kubernetes-sigs/kro/pkg/graphengine/compiler"
 	"github.com/kubernetes-sigs/kro/pkg/graphengine/rgdadapter"
+	"github.com/kubernetes-sigs/kro/pkg/graphengine/runtime"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -46,6 +48,35 @@ func resourceGraphDefinition(rg *input.ResourceGraph, xr *unstructured.Unstructu
 	}
 }
 
+// newRuntime builds the KRO runtime for the input and XR. For a ResourceGraph,
+// KRO translates the RGD into a graph and adds the XR to it as a def node named
+// `schema`. A Graph has no `schema` node, so we add one the same way, which lets
+// a Graph read the XR like a ResourceGraph does.
+func newRuntime(rgd *v1alpha1.ResourceGraphDefinition, g *input.Graph, xr *unstructured.Unstructured, c rgdadapter.Compiler, opts ...runtime.Option) (*runtime.Runtime, error) {
+	if g == nil {
+		rt, _, err := rgdadapter.BuildRuntimeForInstance(rgd, xr, c, opts...)
+		return rt, err
+	}
+	schemaNode, err := rgdadapter.InstanceSchemaNode(xr)
+	if err != nil {
+		return nil, err
+	}
+	graph := &v1alpha1.Graph{
+		// KRO puts namespaced resources in the graph's namespace when their
+		// template doesn't set one.
+		Name:      xr.GetName(),
+		Namespace: xr.GetNamespace(),
+		Spec:      v1alpha1.GraphSpec{Nodes: append([]v1alpha1.Node{schemaNode}, g.Nodes...)},
+	}
+	// The XR's fields are data, so we tell KRO not to treat any ${...} in them
+	// as CEL.
+	prog, err := c.CompileWithOptions(graph, compiler.WithLiteralNode(rgdadapter.SchemaNodeID))
+	if err != nil {
+		return nil, err
+	}
+	return runtime.New(prog, graph, opts...), nil
+}
+
 // restMapperFor returns a REST mapper for every GVK the graph uses. A function
 // can't ask the API server which kinds are namespaced, so we make some educated
 // guesses here to include them in the REST mapper we'll give to KRO that it
@@ -61,7 +92,12 @@ func resourceGraphDefinition(rg *input.ResourceGraph, xr *unstructured.Unstructu
 // author has made a real mistake, KRO won't have the information it needs to
 // do a real check. This loses some strict validation capabilities of KRO, but
 // is a trade-off we accept for functions not having API server access.
-func restMapperFor(xr *unstructured.Unstructured, resources []*v1alpha1.Resource) (meta.RESTMapper, error) {
+//
+// A kind that CEL computes isn't known until KRO renders it, so the mapper
+// guesses its scope from the XR's: namespaced for a namespaced XR, and
+// cluster-scoped otherwise. A template for a cluster-scoped XR can still set a
+// namespace itself, which KRO keeps.
+func restMapperFor(xr *unstructured.Unstructured, nodes []v1alpha1.Node) (meta.RESTMapper, error) {
 	rm := meta.NewDefaultRESTMapper(nil)
 
 	xrNamespaced := xr.GetNamespace() != ""
@@ -72,20 +108,17 @@ func restMapperFor(xr *unstructured.Unstructured, resources []*v1alpha1.Resource
 	rm.Add(xr.GroupVersionKind(), xrScope)
 
 	namespaced := map[schema.GroupVersionKind]bool{}
-	for _, r := range resources {
-		var u unstructured.Unstructured
-		switch {
-		case r.ExternalRef != nil:
-			u.SetAPIVersion(r.ExternalRef.APIVersion)
-			u.SetKind(r.ExternalRef.Kind)
-			u.SetNamespace(r.ExternalRef.Metadata.Namespace)
-		default:
-			if err := k8sjson.Unmarshal(r.Template.Raw, &u.Object); err != nil {
-				return nil, errors.Wrapf(err, "cannot unmarshal resource id %q", r.ID)
-			}
+	err := walkNodes(nodes, "", func(path string, n *v1alpha1.Node) error {
+		u, err := nodeObject(path, n)
+		if err != nil || u == nil || dynamicGVK(u) {
+			return err
 		}
 		gvk := u.GroupVersionKind()
 		namespaced[gvk] = namespaced[gvk] || xrNamespaced || u.GetNamespace() != ""
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for gvk, ns := range namespaced {
 		scope := meta.RESTScopeRoot
@@ -94,7 +127,79 @@ func restMapperFor(xr *unstructured.Unstructured, resources []*v1alpha1.Resource
 		}
 		rm.Add(gvk, scope)
 	}
-	return rm, nil
+	return &scopeGuessingMapper{RESTMapper: rm, scope: xrScope}, nil
+}
+
+// scopeGuessingMapper maps a kind it doesn't know to the scope we guess for
+// kinds computed by CEL.
+type scopeGuessingMapper struct {
+	meta.RESTMapper
+
+	scope meta.RESTScope
+}
+
+func (m *scopeGuessingMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	mapping, err := m.RESTMapper.RESTMapping(gk, versions...)
+	if !meta.IsNoMatchError(err) || len(versions) == 0 {
+		return mapping, err
+	}
+	gvk := gk.WithVersion(versions[0])
+	gvr, _ := meta.UnsafeGuessKindToResource(gvk)
+	return &meta.RESTMapping{Resource: gvr, GroupVersionKind: gvk, Scope: m.scope}, nil
+}
+
+// walkNodes calls fn for every node, including the nodes of nested graphs. A
+// node's path is its ID, prefixed with the IDs of the graphs it's nested in,
+// like "backend/deployment". KRO identifies nested nodes the same way.
+func walkNodes(nodes []v1alpha1.Node, prefix string, fn func(path string, n *v1alpha1.Node) error) error {
+	for i := range nodes {
+		n := &nodes[i]
+		path := prefix + n.ID
+		if err := fn(path, n); err != nil {
+			return err
+		}
+		if n.Graph == nil {
+			continue
+		}
+		sub := v1alpha1.GraphSpec{}
+		if err := k8sjson.Unmarshal(n.Graph.Raw, &sub); err != nil {
+			return errors.Wrapf(err, "cannot unmarshal graph %q", path)
+		}
+		if err := walkNodes(sub.Nodes, path+"/", fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nodeObject returns the object a template, patch or external ref node is for,
+// or nil for a def or graph node. For an external ref, it has only the
+// apiVersion, kind and namespace.
+func nodeObject(path string, n *v1alpha1.Node) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	var raw []byte
+	switch {
+	case n.Ref != nil:
+		u.SetAPIVersion(n.Ref.APIVersion)
+		u.SetKind(n.Ref.Kind)
+		u.SetNamespace(n.Ref.Metadata.Namespace)
+		return u, nil
+	case n.Template != nil:
+		raw = n.Template.Raw
+	case n.Patch != nil:
+		raw = n.Patch.Raw
+	default:
+		return nil, nil
+	}
+	if err := k8sjson.Unmarshal(raw, &u.Object); err != nil {
+		return nil, errors.Wrapf(err, "cannot unmarshal resource id %q", path)
+	}
+	return u, nil
+}
+
+// dynamicGVK returns true if CEL computes the object's apiVersion or kind.
+func dynamicGVK(u *unstructured.Unstructured) bool {
+	return strings.Contains(u.GetAPIVersion(), "${") || strings.Contains(u.GetKind(), "${")
 }
 
 // newXRSchemaCompiler wraps c so CEL that reads the `schema` variable is

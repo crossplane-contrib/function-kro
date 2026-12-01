@@ -1,0 +1,164 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: webapp
+spec:
+  compositeTypeRef:
+    apiVersion: example.crossplane.io/v1
+    kind: WebApp
+  mode: Pipeline
+  pipeline:
+  - step: kro-run
+    functionRef:
+      name: function-kro
+    input:
+      apiVersion: kro.fn.crossplane.io/v1alpha1
+      kind: Graph
+      nodes:
+      # Work out the sizing for this environment once, for both tiers to use.
+      - id: settings
+        def:
+          replicas: '${schema.spec.environment == "prod" ? 3 : 1}'
+          memory: '${schema.spec.environment == "prod" ? "512Mi" : "128Mi"}'
+
+      # Each tier is a nested graph with a workload and a service. Both tiers
+      # use the same node IDs, and other nodes read them as backend.service,
+      # frontend.workload and so on.
+      - id: backend
+        graph:
+          nodes:
+          - id: workload
+            template:
+              apiVersion: apps/v1
+              # A StatefulSet gives each backend pod a stable name. The rest of
+              # the template is the same for both kinds.
+              kind: '${schema.spec.backend.stateful ? "StatefulSet" : "Deployment"}'
+              metadata:
+                labels:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: backend
+              spec:
+                replicas: ${settings.replicas}
+                selector:
+                  matchLabels:
+                    example.crossplane.io/app: ${schema.metadata.name}
+                    example.crossplane.io/tier: backend
+                template:
+                  metadata:
+                    labels:
+                      example.crossplane.io/app: ${schema.metadata.name}
+                      example.crossplane.io/tier: backend
+                  spec:
+                    containers:
+                    - name: backend
+                      image: ${schema.spec.backend.image}
+                      ports:
+                      - containerPort: 80
+                      resources:
+                        limits:
+                          memory: ${settings.memory}
+            readyWhen:
+            - ${workload.status.?readyReplicas.orValue(0) == workload.spec.replicas}
+          - id: service
+            template:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                labels:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: backend
+              spec:
+                selector:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: backend
+                ports:
+                - protocol: TCP
+                  port: 8080
+                  targetPort: 80
+            readyWhen:
+            - ${service.spec.?clusterIP.hasValue()}
+
+      # The frontend finds the backend through its Service, so it waits until
+      # every node in the backend graph is ready.
+      - id: frontend
+        graph:
+          nodes:
+          - id: workload
+            template:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                labels:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: frontend
+              spec:
+                replicas: ${settings.replicas}
+                selector:
+                  matchLabels:
+                    example.crossplane.io/app: ${schema.metadata.name}
+                    example.crossplane.io/tier: frontend
+                template:
+                  metadata:
+                    labels:
+                      example.crossplane.io/app: ${schema.metadata.name}
+                      example.crossplane.io/tier: frontend
+                  spec:
+                    containers:
+                    - name: frontend
+                      image: ${schema.spec.frontend.image}
+                      ports:
+                      - containerPort: 80
+                      env:
+                      - name: BACKEND_URL
+                        value: http://${backend.service.metadata.name}:8080
+                      resources:
+                        limits:
+                          memory: ${settings.memory}
+            readyWhen:
+            - ${workload.status.?readyReplicas.orValue(0) == workload.spec.replicas}
+          - id: service
+            template:
+              apiVersion: v1
+              kind: Service
+              metadata:
+                labels:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: frontend
+              spec:
+                selector:
+                  example.crossplane.io/app: ${schema.metadata.name}
+                  example.crossplane.io/tier: frontend
+                ports:
+                - protocol: TCP
+                  port: 8080
+                  targetPort: 80
+            readyWhen:
+            - ${service.spec.?clusterIP.hasValue()}
+
+      # Report where each tier is reachable on the WebApp's status. A function
+      # can only set its XR's status, so this is the one kind of patch
+      # function-kro allows. Each tier has its own patch, so the backend's
+      # status shows up before the frontend exists, and function-kro merges
+      # them.
+      - id: backendStatus
+        patch:
+          apiVersion: example.crossplane.io/v1
+          kind: WebApp
+          metadata:
+            name: ${schema.metadata.name}
+            namespace: ${schema.metadata.namespace}
+          status:
+            backendAddress: ${backend.service.spec.?clusterIP.orValue("")}
+            backendKind: ${backend.workload.kind}
+      - id: frontendStatus
+        patch:
+          apiVersion: example.crossplane.io/v1
+          kind: WebApp
+          metadata:
+            name: ${schema.metadata.name}
+            namespace: ${schema.metadata.namespace}
+          status:
+            frontendAddress: ${frontend.service.spec.?clusterIP.orValue("")}
+
+# This pipeline has no function-auto-ready step: each resource declares its own
+# readyWhen, so Crossplane marks the WebApp ready once every one is satisfied.

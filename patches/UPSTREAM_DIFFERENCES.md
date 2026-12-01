@@ -2,7 +2,7 @@
 
 function-kro aims to match upstream kro in functionality: the resources you can compose together, and the language features that configure them and flow data between them (CEL expressions, `includeWhen`, `readyWhen`, `forEach`, external refs, status, and conditions). It uses upstream kro's own graph engine to do that, so most behavior matches by construction.
 
-This document lists where a ResourceGraph behaves differently than the same RGD would in kro, and the validation function-kro doesn't run. It leaves out jobs Crossplane does in place of kro's controller, like applying, watching and deleting resources, or defining the XR's schema. Update it whenever an upgrade or a change in this repo adds or removes a difference.
+This document lists where a ResourceGraph behaves differently than the same RGD would in kro, or a Graph input than the same kro Graph, and the validation function-kro doesn't run. Differences that aren't under "Graph input" apply to both. It leaves out jobs Crossplane does in place of kro's controller, like applying, watching and deleting resources, or defining the XR's schema. Update it whenever an upgrade or a change in this repo adds or removes a difference.
 
 ## Behavior differences
 
@@ -34,6 +34,10 @@ If one resource has an error that waiting won't fix, such as a CEL evaluation er
 
 Upstream kro applies each resource and gives dependents what the API server returned. function-kro can't apply anything, so until Crossplane has created a resource, its dependents see the values function-kro rendered for it. Fields the template sets, like `metadata.name`, are usable right away. Fields the API server or a provider sets, like a Service's `spec.clusterIP` or anything under `status`, appear one function run later. An expression that defaults a missing field, such as `service.spec.?clusterIP.orValue("")`, produces the default in between.
 
+### Dependents see an existing resource as Crossplane last observed it
+
+Upstream kro gives dependents what the API server returned when it applied a resource, which includes any fields the template just changed. Once Crossplane has created a resource, function-kro gives its dependents the resource as Crossplane last observed it, before this run's changes are applied. So for one function run after a template change, dependents, `readyWhen` and status see the old value of any field that changed. For example, when a Deployment's `spec.replicas` goes from 1 to 3, `readyWhen: ${deployment.status.readyReplicas == deployment.spec.replicas}` still compares against 1. The Deployment is marked ready for that run, and resources that wait on it go ahead. The next run sees the new value.
+
 ### XR status isn't checked against the XRD
 
 Upstream kro generates the instance's status schema from the RGD's status fields, so they always match. With function-kro, the XRD defines the XR's status schema, and function-kro doesn't check the ResourceGraph's status fields against it. A status field the XRD doesn't declare, or one whose type doesn't match, isn't caught when function-kro compiles the ResourceGraph. It only reaches the API server when Crossplane writes the XR's status.
@@ -42,10 +46,30 @@ Upstream kro generates the instance's status schema from the RGD's status fields
 
 Upstream kro asks the API server whether each kind is namespaced. function-kro can't ask, so it infers scope from the ResourceGraph: every kind a namespaced XR composes or references is namespaced, and under a cluster-scoped XR a kind is namespaced only if a template or external ref sets a namespace on it.
 
+In a Graph input, a template or external ref can compute its `apiVersion` or `kind` with CEL, so function-kro only learns the kind when it renders it. Such a kind gets the XR's scope: namespaced for a namespaced XR, and cluster-scoped otherwise. If the kind isn't installed, upstream kro waits for it. function-kro returns the resource anyway, and Crossplane reports the error when it tries to apply it.
+
 Upstream kro rejects two namespace mistakes that function-kro lets through:
 
 - A template that sets a namespace on a cluster-scoped kind, like a ClusterRole. function-kro infers scope from the templates, so it treats that kind as namespaced. Under a cluster-scoped XR, the API server ignores the namespace and creates the resource. Under a namespaced XR, Crossplane rejects any cluster-scoped kind anyway.
 - A template under a cluster-scoped XR that leaves the namespace off a namespaced kind, like a ConfigMap. Crossplane can't apply it and reports an error on the XR.
+
+## Graph input
+
+### `schema` holds the XR
+
+A kro Graph has no `schema` variable. function-kro adds the XR to a Graph input as a node named `schema`, the same way kro does for an RGD, so templates read it as `${schema.spec.region}`. A Graph input can't have its own node named `schema`.
+
+### Patches can only set the XR's status
+
+Upstream kro's `patch` nodes add fields to any object the Graph doesn't own. A function can only return the resources it composes and the XR's status, so function-kro only allows a patch whose target is the XR and that sets nothing but `status`. Anything else fails the run. Several patches to the XR's status are merged.
+
+### A status patch that's waiting still writes its current values
+
+Upstream kro doesn't apply a patch until everything it reads is ready, and the target keeps the values the patch wrote last. Crossplane drops any XR status field a function stops returning, so function-kro still renders a waiting patch and returns its current values. If the data a patch reads is gone, its fields are dropped from the XR's status until the data is back.
+
+### Changing a computed kind leaves the old resource behind
+
+When a template's CEL `kind` changes, say from `StatefulSet` to `Deployment`, upstream kro deletes the old resource because it wasn't applied this time. Crossplane tracks a composed resource by its name in the composition, which stays the same, so it creates the new resource and stops tracking the old one without deleting it. The old resource is still owned by the XR, so it's deleted along with the XR.
 
 ## Conditions
 

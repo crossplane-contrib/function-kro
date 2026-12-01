@@ -19,7 +19,9 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ResourceGraph can be used to provide input to this Function.
+        description: |-
+          ResourceGraph can be used to provide input to this Function. It mirrors
+          KRO's ResourceGraphDefinition.
         properties:
           apiVersion:
             description: |-

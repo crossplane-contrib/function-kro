@@ -64,6 +64,38 @@ spec:
               cidrBlock: "10.0.1.0/24"
 ```
 
+### Graph input
+
+`function-kro` also takes a `Graph` input, which mirrors kro's
+[Graph API][kro-graph]. Its `nodes` are the same as a kro Graph's, so you can
+use the node kinds an RGD doesn't have: `def` nodes that compute a value once,
+nested `graph` nodes that group resources under one ID, and CEL in a resource's
+`apiVersion` or `kind`. Templates read the XR as `${schema.spec...}`, the same
+as in a `ResourceGraph`.
+
+```yaml
+    input:
+      apiVersion: kro.fn.crossplane.io/v1alpha1
+      kind: Graph
+      nodes:
+      - id: settings
+        def:
+          replicas: '${schema.spec.environment == "prod" ? 3 : 1}'
+      - id: backend
+        graph:
+          nodes:
+          - id: workload
+            template:
+              apiVersion: apps/v1
+              kind: Deployment
+              spec:
+                replicas: ${settings.replicas}
+                # ...
+```
+
+A function can only set its XR's status, so a `patch` node must target the
+XR's status. See the [graph example](example/graph/) for a full composition.
+
 ## Why Crossplane?
 
 Running resource definitions inside Crossplane's architecture adds capabilities
@@ -117,6 +149,7 @@ See the [`example/`](example/) directory for complete working examples:
 | [context](example/context/) | Reading values an earlier pipeline step wrote to the function context |
 | [conditions](example/conditions/) | Setting custom conditions on the XR with `runtime.newCondition` |
 | [collection-limits](example/collection-limits/) | Enforcing maximum collection size limits |
+| [graph](example/graph/) | A two-tier web app from a `Graph` input, with `def` and nested `graph` nodes, CEL in `kind`, and XR status patches |
 
 See the [examples README](example/README.md) for setup instructions and walkthroughs.
 
@@ -150,6 +183,7 @@ Apache 2.0. See [LICENSE](LICENSE) for details.
 [functions]: https://docs.crossplane.io/latest/packages/functions/
 [kro]: https://kro.run
 [kro-docs]: https://kro.run/docs/overview
+[kro-graph]: https://kro.run/docs/concepts/graph/overview
 [cel]: https://github.com/google/cel-go
 [crossplane-diff]: https://github.com/crossplane-contrib/crossplane-diff
 [slack]: https://slack.crossplane.io

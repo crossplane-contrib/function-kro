@@ -139,7 +139,7 @@ From that output, check:
 
 2. **Which files we modify are in the list.** Cross-reference against the "Modified Files" table in `v{OLD}_PATCHES.md`. Those are where re-applying adaptations takes real thought. Everything else is a straight copy.
 
-3. **New API server calls in the vendored code.** Our vendored executor keeps upstream's `Client` field nil and reroutes the calls an RGD reaches. A new `s.Client` call on one of those paths would panic at runtime, and the patches doc won't mention it because it didn't exist at v{OLD}. List the `s.Client` calls at each version and look at any new ones:
+3. **New API server calls in the vendored code.** Our vendored executor reroutes the calls a ResourceGraph or Graph input reaches, and its `Client` only answers `RESTMapper()`. A new `s.Client` call on one of those paths would panic at runtime, and the patches doc won't mention it because it didn't exist at v{OLD}. List the `s.Client` calls at each version and look at any new ones:
 
    ```bash
    git -C /tmp/kro grep -n 's\.Client\.' v{OLD} -- pkg/graphengine/executor ':!*_test.go'
@@ -408,7 +408,7 @@ The fundamental gaps we bridge (these are the WHYs):
 - Schema from Crossplane: XR schema arrives as *spec.Schema, not via SimpleSchema
 - No CRD generation: Crossplane manages the XR CRD, not us
 - Namespaces: Crossplane sets the namespace on the composed resources we return
-- Input type differences: our ResourceGraph vs upstream's ResourceGraphDefinition CR
+- Input type differences: our ResourceGraph and Graph vs upstream's ResourceGraphDefinition and Graph CRs
 
 If upstream added extension points or restructured code to make any of these
 gaps smaller, prefer upstream's approach over our old adaptation. If that
@@ -416,8 +416,8 @@ means a vendored package no longer needs any changes, stop vendoring it and
 import it as a module instead.
 
 If upstream added NEW code that has the same gaps (e.g., a new s.Client call
-on a path an RGD reaches), that needs a NEW adaptation not in the old patches
-doc.
+on a path a ResourceGraph or Graph input reaches), that needs a NEW adaptation
+not in the old patches doc.
 
 Then, for each row in the "Our Code That Depends on Upstream Behavior"
 table in v{OLD}_PATCHES.md, diff the upstream code it depends on between
@@ -480,7 +480,7 @@ the previous commit reveals all our adaptations clearly.
 
 If upstream added features that function-kro should support (e.g., Collections/forEach):
 
-1. **New input fields come with the dependency bump** in Phase 2: new fields on `Resource`, `ExternalRef`, `ForEachDimension`, etc. arrive automatically. Only update `input/v1alpha1/input.go` if the new fields affect `ResourceGraph` (our unique type), then run `go generate ./...` to regenerate the input CRD.
+1. **New input fields come with the dependency bump** in Phase 2: new fields on `Resource`, `ExternalRef`, `ForEachDimension`, `Node`, etc. arrive automatically. Only update `input/v1alpha1/input.go` if the new fields affect `ResourceGraph` or `Graph` (our own types), then run `go generate ./...` to regenerate the input CRDs. A new node kind needs a decision on how it maps to Crossplane: see how `capturePatch` and `preserve` handle the existing kinds.
 2. **Update fn.go** to handle new runtime behaviors
 3. **Add tests** for new functionality
 

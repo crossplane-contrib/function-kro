@@ -3934,7 +3934,7 @@ func TestRunFunction(t *testing.T) {
 			},
 		},
 		"CELInKindUnsupported": {
-			reason: "A template whose kind is a CEL expression should return a fatal result, since resolving it needs the API server's REST mapper",
+			reason: "A template whose kind is a CEL expression should return a fatal result, since KRO doesn't allow CEL in an RGD's apiVersion or kind",
 			args: args{
 				req: &fnv1.RunFunctionRequest{
 					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
@@ -3977,12 +3977,6 @@ func TestRunFunction(t *testing.T) {
 								ApiVersion: "example.crossplane.io/v1",
 								Kind:       "XBucket",
 							},
-							// Schemas are requested before the graph is compiled, so
-							// the unrendered kind is asked for too
-							"/v1, Kind=${'Config' + 'Map'}": {
-								ApiVersion: "v1",
-								Kind:       "${'Config' + 'Map'}",
-							},
 						},
 					},
 					Results: []*fnv1.Result{{
@@ -3994,7 +3988,7 @@ func TestRunFunction(t *testing.T) {
 			},
 		},
 		"CELInExternalRefKindUnsupported": {
-			reason: "An external ref whose kind is a CEL expression should return a fatal result, since resolving it needs the API server's REST mapper",
+			reason: "An external ref whose kind is a CEL expression should return a fatal result, since KRO doesn't allow CEL in an RGD's apiVersion or kind",
 			args: args{
 				req: &fnv1.RunFunctionRequest{
 					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
@@ -4036,12 +4030,6 @@ func TestRunFunction(t *testing.T) {
 								ApiVersion: "example.crossplane.io/v1",
 								Kind:       "XBucket",
 							},
-							// Schemas are requested before the graph is compiled, so
-							// the unrendered kind is asked for too
-							"/v1, Kind=${'Config' + 'Map'}": {
-								ApiVersion: "v1",
-								Kind:       "${'Config' + 'Map'}",
-							},
 						},
 					},
 					Results: []*fnv1.Result{{
@@ -4049,6 +4037,1574 @@ func TestRunFunction(t *testing.T) {
 						Message:  `resource "config": CEL expressions in apiVersion or kind are not supported`,
 						Target:   fnv1.Target_TARGET_COMPOSITE.Enum(),
 					}},
+				},
+			},
+		},
+		"GraphDefNode": {
+			reason: "A Graph's def node should compute a value from the XR once, for templates to read",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "settings",
+							"def": {
+								"name": "${schema.spec.bucketName + '-cfg'}"
+							}
+						}, {
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "${settings.name}"},
+								"data": {"key": "value"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"bucketName": "my-bucket"}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "my-bucket-cfg"},
+									"data": {"key": "value"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphNestedGraph": {
+			reason: "A nested graph's resources should be named by their path, so they don't collide with a top-level node of the same ID, and other nodes should read them under the graph's ID",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "top"},
+								"data": {"key": "value"}
+							}
+						}, {
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "cm",
+									"template": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "${schema.spec.bucketName + '-backend'}"},
+										"data": {"key": "value"}
+									}
+								}]
+							}
+						}, {
+							"id": "reader",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "reader"},
+								"data": {"backend": "${backend.cm.metadata.name}"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"bucketName": "my-bucket"}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "top"},
+									"data": {"key": "value"}
+								}`),
+							},
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "my-bucket-backend"},
+									"data": {"key": "value"}
+								}`),
+							},
+							"reader": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "reader"},
+									"data": {"backend": "my-bucket-backend"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphNestedReadyWhen": {
+			reason: "A resource in a nested graph should be matched to its observed resource by path, and marked ready when its readyWhen is true",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "bucket",
+									"readyWhen": ["${bucket.status.?atProvider.?id.hasValue()}"],
+									"template": {
+										"apiVersion": "s3.aws.upbound.io/v1beta1",
+										"kind": "Bucket",
+										"metadata": {},
+										"spec": {"forProvider": {"region": "us-west-2"}}
+									}
+								}]
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-bucket": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {"name": "test-bucket-abc123"},
+									"spec": {"forProvider": {"region": "us-west-2"}},
+									"status": {"atProvider": {"id": "test-bucket-abc123"}}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"s3.aws.upbound.io/v1beta1, Kind=Bucket": schemaBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"s3.aws.upbound.io/v1beta1, Kind=Bucket": {
+								ApiVersion: "s3.aws.upbound.io/v1beta1",
+								Kind:       "Bucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-bucket": {
+								Ready: fnv1.Ready_READY_TRUE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {},
+									"spec": {"forProvider": {"region": "us-west-2"}}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphNestedCollectionReadyWhen": {
+			reason: "A collection in a nested graph should match its observed items by name, even when item names contain dashes",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "regions",
+									"forEach": [{"region": "${schema.spec.regions}"}],
+									"readyWhen": ["${each.status.?atProvider.?id.hasValue()}"],
+									"template": {
+										"apiVersion": "s3.aws.upbound.io/v1beta1",
+										"kind": "Bucket",
+										"metadata": {"name": "${region}"},
+										"spec": {"forProvider": {"region": "${region}"}}
+									}
+								}]
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"regions": ["us-east-1", "us-west-2"]}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-regions-us-east-1": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {"name": "us-east-1", "labels": {"kro.run/collection-index": "0"}},
+									"spec": {"forProvider": {"region": "us-east-1"}},
+									"status": {"atProvider": {"id": "us-east-1"}}
+								}`),
+							},
+							"backend-regions-us-west-2": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {"name": "us-west-2", "labels": {"kro.run/collection-index": "1"}},
+									"spec": {"forProvider": {"region": "us-west-2"}},
+									"status": {"atProvider": {"id": "us-west-2"}}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"s3.aws.upbound.io/v1beta1, Kind=Bucket": schemaBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"s3.aws.upbound.io/v1beta1, Kind=Bucket": {
+								ApiVersion: "s3.aws.upbound.io/v1beta1",
+								Kind:       "Bucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-regions-us-east-1": {
+								Ready: fnv1.Ready_READY_TRUE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {"name": "us-east-1", "labels": {"kro.run/collection-index": "0"}},
+									"spec": {"forProvider": {"region": "us-east-1"}}
+								}`),
+							},
+							"backend-regions-us-west-2": {
+								Ready: fnv1.Ready_READY_TRUE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {"name": "us-west-2", "labels": {"kro.run/collection-index": "1"}},
+									"spec": {"forProvider": {"region": "us-west-2"}}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphExistingNestedResourcesKeptWhileWaiting": {
+			reason: "When a nested graph waits on a resource that isn't ready, its existing resources should stay in desired state so Crossplane doesn't delete them",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "gate",
+							"readyWhen": ["${gate.data.ready == 'yes'}"],
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "gate"},
+								"data": {"ready": "no"}
+							}
+						}, {
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "cm",
+									"template": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "backend"},
+										"data": {"gate": "${gate.metadata.name}"}
+									}
+								}]
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"gate": "gate"}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Ready: fnv1.Ready_READY_FALSE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"gate": "gate"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphExistingResourceReadsWaitingNestedGraph": {
+			reason: "When a nested graph waits on a resource that isn't ready, an existing resource outside it that reads one of its resources should still render and stay in desired state",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "gate",
+							"readyWhen": ["${gate.data.ready == 'yes'}"],
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "gate"},
+								"data": {"ready": "no"}
+							}
+						}, {
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "cm",
+									"template": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "backend"},
+										"data": {"gate": "${gate.metadata.name}"}
+									}
+								}]
+							}
+						}, {
+							"id": "frontend",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "frontend"},
+								"data": {"backend": "${backend.cm.metadata.name}"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"gate": "gate"}
+								}`),
+							},
+							"frontend": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "frontend"},
+									"data": {"backend": "backend"}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Ready: fnv1.Ready_READY_FALSE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"gate": "gate"}
+								}`),
+							},
+							"frontend": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "frontend"},
+									"data": {"backend": "backend"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphExistingResourceKeptWhenDefWaits": {
+			reason: "When a def waits on a resource that isn't ready, an existing resource that reads the def should still render and stay in desired state",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "gate",
+							"readyWhen": ["${gate.data.ready == 'yes'}"],
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "gate"},
+								"data": {"ready": "no"}
+							}
+						}, {
+							"id": "settings",
+							"def": {
+								"name": "${gate.metadata.name + '-cfg'}"
+							}
+						}, {
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "${settings.name}"},
+								"data": {"key": "value"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate-cfg"},
+									"data": {"key": "value"}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Ready: fnv1.Ready_READY_FALSE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate-cfg"},
+									"data": {"key": "value"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphNestedExternalRef": {
+			reason: "An external ref in a nested graph should be requested by its path, so it can't collide with a top-level node of the same ID",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "config",
+									"ref": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "platform-config"}
+									}
+								}, {
+									"id": "cm",
+									"template": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "backend"},
+										"data": {"region": "${config.data.region}"}
+									}
+								}]
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+					RequiredResources: map[string]*fnv1.Resources{
+						"backend-config": {
+							Items: []*fnv1.Resource{{
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "platform-config"},
+									"data": {"region": "cool-region-2"}
+								}`),
+							}},
+						},
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+						Resources: map[string]*fnv1.ResourceSelector{
+							"backend-config": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+								Match:      &fnv1.ResourceSelector_MatchName{MatchName: "platform-config"},
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"region": "cool-region-2"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphNestedExternalCollection": {
+			reason: "An external collection in a nested graph should be requested by its path, and its matches exposed to the nested graph as a CEL list",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "backend",
+							"graph": {
+								"nodes": [{
+									"id": "configs",
+									"ref": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {
+											"selector": {
+												"matchLabels": {"app": "${schema.metadata.name}"}
+											}
+										}
+									}
+								}, {
+									"id": "cm",
+									"template": {
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "backend"},
+										"data": {
+											"region": "${configs[0].data.region}",
+											"count": "${string(size(configs))}"
+										}
+									}
+								}]
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+					RequiredResources: map[string]*fnv1.Resources{
+						"backend-configs": {
+							Items: []*fnv1.Resource{
+								{
+									Resource: resource.MustStructJSON(`{
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "config-1", "labels": {"app": "test-bucket"}},
+										"data": {"region": "us-west-2"}
+									}`),
+								},
+								{
+									Resource: resource.MustStructJSON(`{
+										"apiVersion": "v1",
+										"kind": "ConfigMap",
+										"metadata": {"name": "config-2", "labels": {"app": "test-bucket"}},
+										"data": {"region": "eu-west-1"}
+									}`),
+								},
+							},
+						},
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+						Resources: map[string]*fnv1.ResourceSelector{
+							"backend-configs": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+								Match: &fnv1.ResourceSelector_MatchLabels{
+									MatchLabels: &fnv1.MatchLabels{
+										Labels: map[string]string{"app": "test-bucket"},
+									},
+								},
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"backend-cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "backend"},
+									"data": {"region": "us-west-2", "count": "2"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphContextInComposedResource": {
+			reason: "A Graph should read the function context as schema.context, as a ResourceGraph does",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Context: resource.MustStructJSON(`{
+						"apiextensions.crossplane.io/environment": {
+							"region": "us-west-2"
+						},
+						"custom": {
+							"replicas": 3
+						}
+					}`),
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "bucket",
+							"template": {
+								"apiVersion": "s3.aws.upbound.io/v1beta1",
+								"kind": "Bucket",
+								"metadata": {},
+								"spec": {
+									"forProvider": {
+										"region": "${schema.context[\"apiextensions.crossplane.io/environment\"].region}",
+										"replicas": "${schema.context.custom.replicas + 1}"
+									}
+								}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"bucketName": "my-bucket"}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"s3.aws.upbound.io/v1beta1, Kind=Bucket": schemaBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Context: resource.MustStructJSON(`{
+						"apiextensions.crossplane.io/environment": {
+							"region": "us-west-2"
+						},
+						"custom": {
+							"replicas": 3
+						}
+					}`),
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"s3.aws.upbound.io/v1beta1, Kind=Bucket": {
+								ApiVersion: "s3.aws.upbound.io/v1beta1",
+								Kind:       "Bucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"bucket": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {},
+									"spec": {
+										"forProvider": {
+											"region": "us-west-2",
+											"replicas": 4
+										}
+									}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphPatchSetsXRStatus": {
+			reason: "Patches to the XR's status should set the desired XR's status, merged when more than one patch sets it",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "top"},
+								"data": {"key": "value"}
+							}
+						}, {
+							"id": "nameStatus",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"status": {"bucketName": "${cm.metadata.name}"}
+							}
+						}, {
+							"id": "regionStatus",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"status": {"region": "${schema.spec.bucketName}"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"bucketName": "my-bucket"}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"status": {"bucketName": "top", "region": "my-bucket"}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "top"},
+									"data": {"key": "value"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphPatchesMergeNestedXRStatus": {
+			reason: "Patches that set different fields under the same object in the XR's status should both be kept",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "nameStatus",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"status": {"bucket": {"name": "${schema.spec.bucketName}"}}
+							}
+						}, {
+							"id": "replicasStatus",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"status": {"bucket": {"replicas": "${schema.spec.replicas}"}}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {"bucketName": "my-bucket", "replicas": 3}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"status": {"bucket": {"name": "my-bucket", "replicas": 3}}
+							}`),
+						},
+					},
+				},
+			},
+		},
+		"GraphPatchKeptWhileWaiting": {
+			reason: "A patch to the XR's status that waits on a resource that isn't ready should still render, so Crossplane doesn't drop the XR's status",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "gate",
+							"readyWhen": ["${gate.data.ready == 'yes'}"],
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "gate"},
+								"data": {"ready": "no"}
+							}
+						}, {
+							"id": "xrStatus",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"status": {"bucketName": "${gate.metadata.name}"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"status": {"bucketName": "gate"}
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"gate": {
+								Ready: fnv1.Ready_READY_FALSE,
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "gate"},
+									"data": {"ready": "no"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphPatchToOtherResourceUnsupported": {
+			reason: "A patch to anything but the XR's status should return a fatal result, since a function can only change resources it composes",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "other",
+							"patch": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "test-bucket"},
+								"data": {"key": "value"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+						Resources: map[string]*fnv1.ResourceSelector{},
+					},
+					Results: []*fnv1.Result{{
+						Severity: fnv1.Severity_SEVERITY_FATAL,
+						Message:  `apply "other" (patch): can only patch the XR's status, not ConfigMap "test-bucket"`,
+						Target:   fnv1.Target_TARGET_COMPOSITE.Enum(),
+					}},
+				},
+			},
+		},
+		"GraphPatchToXRSpecUnsupported": {
+			reason: "A patch to the XR's spec should return a fatal result, since a function can only set the XR's status",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "xrSpec",
+							"patch": {
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "${schema.metadata.name}"},
+								"spec": {"bucketName": "other"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+						},
+						Resources: map[string]*fnv1.ResourceSelector{},
+					},
+					Results: []*fnv1.Result{{
+						Severity: fnv1.Severity_SEVERITY_FATAL,
+						Message:  `apply "xrSpec" (patch): can only patch the XR's status, not its spec`,
+						Target:   fnv1.Target_TARGET_COMPOSITE.Enum(),
+					}},
+				},
+			},
+		},
+		"GraphCELInKind": {
+			reason: "A Graph template whose kind is a CEL expression should render, without asking Crossplane for a schema for it",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "${'Config' + 'Map'}",
+								"metadata": {"name": "dynamic"},
+								"data": {"key": "value"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket", "namespace": "xr-ns"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "dynamic"},
+									"data": {"key": "value"}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"GraphCELInExternalRefKind": {
+			reason: "A Graph external ref whose kind is a CEL expression should be fetched in the XR's namespace and readable by templates",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "Graph",
+						"nodes": [{
+							"id": "config",
+							"ref": {
+								"apiVersion": "v1",
+								"kind": "${'Config' + 'Map'}",
+								"metadata": {"name": "platform-config"}
+							}
+						}, {
+							"id": "cm",
+							"template": {
+								"apiVersion": "v1",
+								"kind": "ConfigMap",
+								"metadata": {"name": "cm"},
+								"data": {"region": "${config.data.region}"}
+							}
+						}]
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket", "namespace": "xr-ns"},
+								"spec": {}
+							}`),
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"/v1, Kind=ConfigMap":                    schemaConfigMap,
+					},
+					RequiredResources: map[string]*fnv1.Resources{
+						"config": {
+							Items: []*fnv1.Resource{{
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "platform-config", "namespace": "xr-ns"},
+									"data": {"region": "cool-region-2"}
+								}`),
+							}},
+						},
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"/v1, Kind=ConfigMap": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+							},
+						},
+						Resources: map[string]*fnv1.ResourceSelector{
+							"config": {
+								ApiVersion: "v1",
+								Kind:       "ConfigMap",
+								Match:      &fnv1.ResourceSelector_MatchName{MatchName: "platform-config"},
+								Namespace:  new("xr-ns"),
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket"
+							}`),
+						},
+						Resources: map[string]*fnv1.Resource{
+							"cm": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"metadata": {"name": "cm"},
+									"data": {"region": "cool-region-2"}
+								}`),
+							},
+						},
+					},
 				},
 			},
 		},

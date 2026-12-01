@@ -64,9 +64,9 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 	f.log.Debug("Running function", "tag", req.GetMeta().GetTag(), "advertisesCapabilities", request.AdvertisesCapabilities(req), "capabilities", req.GetMeta().GetCapabilities())
 	rsp := response.To(req, response.DefaultTTL)
 
-	// Get the input resource graph
-	rg := &input.ResourceGraph{}
-	if err := request.GetInput(req, rg); err != nil {
+	// Get the input, which is either a ResourceGraph or a Graph
+	rg, g, err := getInput(req)
+	if err != nil {
 		response.Fatal(rsp, errors.Wrapf(err, "cannot get Function input from %T", req))
 		return rsp, nil
 	}
@@ -83,10 +83,20 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		return rsp, nil
 	}
 
-	// Collect all GVKs we need schemas for, which is the XR and every resource
-	// template and external ref.
+	// Wrap the input as a KRO ResourceGraphDefinition. For a Graph it has no
+	// resources, only the XR's kind and scope, which we use to type `schema`.
+	xr := &oxr.Resource.Unstructured
+	rgd := resourceGraphDefinition(rg, xr)
+	nodes, err := graphNodes(rgd, g)
+	if err != nil {
+		response.Fatal(rsp, err)
+		return rsp, nil
+	}
+
+	// Collect all GVKs we need schemas for, which is the XR and every template,
+	// patch and external ref, including those in nested graphs.
 	xrGVK := schema.FromAPIVersionAndKind(oxr.Resource.GetAPIVersion(), oxr.Resource.GetKind())
-	gvks, err := collectGVKs(xrGVK, rg.Resources)
+	gvks, err := collectGVKs(xrGVK, nodes)
 	if err != nil {
 		response.Fatal(rsp, err)
 		return rsp, nil
@@ -130,11 +140,8 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		}
 	}
 
-	// Wrap the input as a KRO ResourceGraphDefinition, and tell KRO which kinds
-	// are namespaced.
-	xr := &oxr.Resource.Unstructured
-	rgd := resourceGraphDefinition(rg, xr)
-	rm, err := restMapperFor(xr, rg.Resources)
+	// Tell KRO which kinds are namespaced.
+	rm, err := restMapperFor(xr, nodes)
 	if err != nil {
 		response.Fatal(rsp, errors.Wrap(err, "cannot get REST mapper"))
 		return rsp, nil
@@ -163,7 +170,7 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		response.Fatal(rsp, errors.Wrap(err, "cannot create compiler"))
 		return rsp, nil
 	}
-	rt, _, err := rgdadapter.BuildRuntimeForInstance(rgd, xr, c,
+	rt, err := newRuntime(rgd, g, xr, c,
 		runtime.WithMaxCollectionSize(f.rgdConfig.MaxCollectionSize),
 		// Read schema.* from the copy of the XR with the context. Otherwise KRO
 		// reads only the XR's standard fields like apiVersion, kind, metadata,
@@ -174,23 +181,21 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		return rsp, nil
 	}
 
-	// KRO needs the API server to look up an apiVersion or kind computed by a
-	// CEL expression, so we don't support them.
-	for _, n := range rt.Nodes() {
-		if n.DynamicGVK() {
-			response.Fatal(rsp, errors.Errorf("resource %q: CEL expressions in apiVersion or kind are not supported", n.ID()))
-			return rsp, nil
-		}
+	// KRO doesn't allow CEL in an RGD's apiVersion or kind, only in a Graph's,
+	// so we don't allow it in a ResourceGraph either.
+	if id := dynamicGVKNode(rt); g == nil && id != "" {
+		response.Fatal(rsp, errors.Errorf("resource %q: CEL expressions in apiVersion or kind are not supported", id))
+		return rsp, nil
 	}
 
 	// Gather the external resources Crossplane fetched for our external refs.
-	required, err := requiredExternalResources(req, rg.Resources)
+	required, err := requiredExternalResources(req, nodes)
 	if err != nil {
 		response.Fatal(rsp, err)
 		return rsp, nil
 	}
 
-	// Group observed composed resources by their runtime node ID.
+	// Group observed composed resources by the name of the node they belong to.
 	ocds, err := request.GetObservedComposedResources(req)
 	if err != nil {
 		response.Fatal(rsp, errors.Wrap(err, "cannot get observed composed resources"))
@@ -206,7 +211,7 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 
 	// Process all resources in dependency order, generating the desired
 	// composed resources.
-	e := executor.NewCrossplane(observed, required)
+	e := executor.NewCrossplane(xr, rm, observed, required)
 	err = e.Apply(ctx, rt)
 
 	// Ask Crossplane to fetch the external resources this run referenced. A
@@ -266,6 +271,43 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 	return rsp, nil
 }
 
+// getInput returns the function's input, which is either a ResourceGraph or a
+// Graph. The Graph is nil for a ResourceGraph input, and the ResourceGraph is
+// empty for a Graph input.
+func getInput(req *fnv1.RunFunctionRequest) (*input.ResourceGraph, *input.Graph, error) {
+	rg := &input.ResourceGraph{}
+	if req.GetInput().GetFields()["kind"].GetStringValue() != "Graph" {
+		return rg, nil, request.GetInput(req, rg)
+	}
+	g := &input.Graph{}
+	return rg, g, request.GetInput(req, g)
+}
+
+// graphNodes returns the nodes of the input's graph: a Graph's nodes, or a
+// ResourceGraph's resources translated to nodes the way KRO does. That lets us
+// look at both inputs the same way.
+func graphNodes(rgd *v1alpha1.ResourceGraphDefinition, g *input.Graph) ([]v1alpha1.Node, error) {
+	if g != nil {
+		return g.Nodes, nil
+	}
+	translated, err := rgdadapter.ResourceGraphDefinitionToGraph(rgd)
+	if err != nil {
+		return nil, errors.Wrap(err, "cannot translate resource graph")
+	}
+	return translated.Spec.Nodes, nil
+}
+
+// dynamicGVKNode returns the ID of the first node whose apiVersion or kind is
+// computed by CEL, or "" if there isn't one.
+func dynamicGVKNode(rt *runtime.Runtime) string {
+	for _, n := range rt.Nodes() {
+		if n.DynamicGVK() {
+			return n.ID()
+		}
+	}
+	return ""
+}
+
 // decodeAsK8sAPI re-decodes the supplied objects in place using the same JSON decoder the API
 // server uses, so KRO sees the data exactly as it would reading straight from the API server.
 //
@@ -295,23 +337,24 @@ func decodeAsK8sAPI(objs ...*unstructured.Unstructured) error {
 	return nil
 }
 
-// collectGVKs returns the GVKs for the XR and every resource in the graph.
-func collectGVKs(xrGVK schema.GroupVersionKind, resources []*v1alpha1.Resource) ([]schema.GroupVersionKind, error) {
-	gvks := make([]schema.GroupVersionKind, 0, len(resources)+1)
-	gvks = append(gvks, xrGVK)
-	for _, r := range resources {
-		if r.ExternalRef != nil {
-			gvks = append(gvks, schema.FromAPIVersionAndKind(r.ExternalRef.APIVersion, r.ExternalRef.Kind))
-			continue
+// collectGVKs returns the GVKs for the XR and every resource in the graph. KRO
+// doesn't type check a resource whose apiVersion or kind is computed by CEL,
+// so it doesn't need a schema for one.
+func collectGVKs(xrGVK schema.GroupVersionKind, nodes []v1alpha1.Node) ([]schema.GroupVersionKind, error) {
+	gvks := []schema.GroupVersionKind{xrGVK}
+	seen := map[schema.GroupVersionKind]bool{xrGVK: true}
+	err := walkNodes(nodes, "", func(path string, n *v1alpha1.Node) error {
+		u, err := nodeObject(path, n)
+		if err != nil || u == nil || dynamicGVK(u) {
+			return err
 		}
-
-		u := &unstructured.Unstructured{}
-		if err := k8sjson.Unmarshal(r.Template.Raw, u); err != nil {
-			return nil, errors.Wrapf(err, "cannot unmarshal resource id %q", r.ID)
+		if gvk := u.GroupVersionKind(); !seen[gvk] {
+			seen[gvk] = true
+			gvks = append(gvks, gvk)
 		}
-		gvks = append(gvks, schema.FromAPIVersionAndKind(u.GetAPIVersion(), u.GetKind()))
-	}
-	return gvks, nil
+		return nil
+	})
+	return gvks, err
 }
 
 func requireSchemas(req *fnv1.RunFunctionRequest, rsp *fnv1.RunFunctionResponse, gvks []schema.GroupVersionKind) {
@@ -477,32 +520,33 @@ func (f *Function) buildResolverFromCRDs(req *fnv1.RunFunctionRequest, gvks []sc
 }
 
 // requiredExternalResources returns the resources Crossplane fetched for each
-// external ref, by resource ID. A ref Crossplane hasn't answered yet has no
-// entry.
-func requiredExternalResources(req *fnv1.RunFunctionRequest, resources []*v1alpha1.Resource) (map[string][]*unstructured.Unstructured, error) {
+// external ref, by the ref's name (see executor.ComposedName). A ref Crossplane
+// hasn't answered yet has no entry.
+func requiredExternalResources(req *fnv1.RunFunctionRequest, nodes []v1alpha1.Node) (map[string][]*unstructured.Unstructured, error) {
 	all, err := request.GetRequiredResources(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "cannot get required resources")
 	}
 	out := map[string][]*unstructured.Unstructured{}
-	for _, r := range resources {
-		if r.ExternalRef == nil {
-			continue
+	err = walkNodes(nodes, "", func(path string, n *v1alpha1.Node) error {
+		if n.Ref == nil {
+			return nil
 		}
-		found, ok := all[r.ID]
+		found, ok := all[executor.ComposedName(path)]
 		if !ok {
-			continue
+			return nil
 		}
 		objs := make([]*unstructured.Unstructured, len(found))
 		for i := range found {
 			objs[i] = found[i].Resource
 		}
 		if err := decodeAsK8sAPI(objs...); err != nil {
-			return nil, errors.Wrapf(err, "cannot decode external resources for %q as Kubernetes API objects", r.ID)
+			return errors.Wrapf(err, "cannot decode external resources for %q as Kubernetes API objects", path)
 		}
-		out[r.ID] = objs
-	}
-	return out, nil
+		out[executor.ComposedName(path)] = objs
+		return nil
+	})
+	return out, err
 }
 
 // fetching returns true if we've asked Crossplane for an external ref that it
@@ -517,27 +561,19 @@ func fetching(selectors map[string]*fnv1.ResourceSelector, required map[string][
 	return false
 }
 
-// groupObservedByNodeID groups observed composed resources by their runtime
-// node ID. For single resources, the composed resource name equals the node ID.
-// For collections, the composed resource name uses the pattern
-// "collectionNodeID-metadataName" (e.g., "subnets-my-app-us-east-1") and has
-// the kro.run/collection-index label set.
+// groupObservedByNodeID groups observed composed resources by the name of the
+// node they belong to (see executor.ComposedName). A single resource's composed
+// resource name is the node's name. A collection item's is the node's name,
+// "-", and the item's metadata.name (e.g., "subnets-my-app-us-east-1"), and it
+// has the kro.run/collection-index label set.
 func groupObservedByNodeID(log logging.Logger, ocds map[resource.Name]resource.ObservedComposed, rt *runtime.Runtime) map[string][]*unstructured.Unstructured {
 	observedByNodeID := make(map[string][]*unstructured.Unstructured)
 	for name, r := range ocds {
-		id := string(name) // ID is the same as the composed resource name
-		if n := rt.Node(id); n != nil && n.Kind() == compiler.NodeKindTemplate {
-			// found a direct match node for this ID
+		id, n := templateNodeFor(rt.Program(), string(name))
+		_, isCollectionItem := r.Resource.GetLabels()[metadata.CollectionIndexLabel]
+		if n != nil && n.IsCollection() == isCollectionItem {
 			observedByNodeID[id] = append(observedByNodeID[id], &r.Resource.Unstructured)
 			continue
-		}
-		if _, isCollectionItem := r.Resource.GetLabels()[metadata.CollectionIndexLabel]; isCollectionItem {
-			// this is a collection item, try to find its parent collection node
-			if parentNodeID := findCollectionNodeID(id, rt); parentNodeID != "" {
-				// we found a matching collection parent, add this observed resource to its parent's list
-				observedByNodeID[parentNodeID] = append(observedByNodeID[parentNodeID], &r.Resource.Unstructured)
-				continue
-			}
 		}
 		// This resource doesn't match any node - might be from a different function
 		// or a stale resource. Skip it.
@@ -547,26 +583,27 @@ func groupObservedByNodeID(log logging.Logger, ocds map[resource.Name]resource.O
 	return observedByNodeID
 }
 
-// findCollectionNodeID finds the collection node that owns a composed resource
-// by trying progressively shorter "-" delimited prefixes of the resource name.
-// This naturally finds the longest match and avoids ambiguity when one node ID
-// is a prefix of another (e.g., "bucket" vs "bucket-log").
-func findCollectionNodeID(id string, rt *runtime.Runtime) string {
-	// try all segments of the ID from longest to shortest
-	for remaining := id; ; {
-		// find the next longest segment in the resource name
-		idx := strings.LastIndex(remaining, "-")
-		if idx <= 0 {
-			// no more segments to check, return empty
-			return ""
+// templateNodeFor returns the name of the template node a composed resource
+// name belongs to, and the node itself, or nil if there isn't one. Node IDs are only
+// letters and digits, so the name up to the first "-" is always a node ID. If
+// that node is a nested graph, the rest of the name belongs to a node inside
+// it. If it's a collection, the rest is an item's metadata.name.
+func templateNodeFor(p *compiler.Program, name string) (string, *compiler.Node) {
+	id, rest, more := strings.Cut(name, "-")
+	n := p.Nodes[id]
+	switch {
+	case n == nil:
+		return "", nil
+	case n.Kind == compiler.NodeKindGraph && more && n.SubProgram != nil:
+		childID, child := templateNodeFor(n.SubProgram, rest)
+		if child == nil {
+			return "", nil
 		}
-		prefix := id[:idx]
-		if n := rt.Node(prefix); n != nil && n.Kind() == compiler.NodeKindTemplate && n.IsCollection() {
-			// we found a collection node parent that matches the name prefix of this collection item
-			return prefix
-		}
-		remaining = prefix
+		return id + "-" + childID, child
+	case n.Kind == compiler.NodeKindTemplate && n.IsCollection() == more:
+		return id, n
 	}
+	return "", nil
 }
 
 // setAuthorConditions evaluates the conditions block of the ResourceGraph's
