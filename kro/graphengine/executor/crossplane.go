@@ -232,6 +232,9 @@ func (s *Simple) emitTemplate(rt *runtime.Runtime, n *runtime.Node, desired []*u
 	c := s.Crossplane
 	id := s.nameFor(n)
 	names := make([]resource.Name, 0, len(desired))
+	// byName records which object each collection item's composed resource
+	// name was given to, so two items can't share one.
+	byName := make(map[resource.Name]string, len(desired))
 	for i, obj := range desired {
 		_, namespaced, err := s.mappingFor(n, obj)
 		if err != nil {
@@ -274,6 +277,13 @@ func (s *Simple) emitTemplate(rt *runtime.Runtime, n *runtime.Node, desired []*u
 		name := resource.Name(id)
 		if n.IsCollection() {
 			name = resource.Name(id + "-" + obj.GetName())
+			// One way to avoid this conflict would be to also include the namespace,
+			// but we can't because that would cause existing resources to be
+			// renamed and recreated. Consider this conflict an error instead.
+			if other, ok := byName[name]; ok {
+				return nil, fmt.Errorf("resource %q: collection items %s and %s would both get composed resource name %q; give each item a unique metadata.name", id, other, identityKey(obj), name)
+			}
+			byName[name] = identityKey(obj)
 		}
 		c.Desired[name] = &resource.DesiredComposed{Resource: cd}
 		names = append(names, name)

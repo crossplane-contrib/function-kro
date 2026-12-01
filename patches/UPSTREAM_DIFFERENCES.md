@@ -42,6 +42,12 @@ Upstream kro gives dependents what the API server returned when it applied a res
 
 Upstream kro generates the instance's status schema from the RGD's status fields, so they always match. With function-kro, the XRD defines the XR's status schema, and function-kro doesn't check the ResourceGraph's status fields against it. A status field the XRD doesn't declare, or one whose type doesn't match, isn't caught when function-kro compiles the ResourceGraph. It only reaches the API server when Crossplane writes the XR's status.
 
+### Collection items with the same name in different namespaces fail the run
+
+function-kro names each collection item's composed resource after the item's `metadata.name`, without its namespace. If two items in a collection have the same `metadata.name` in different namespaces, they would get the same composed resource name, so function-kro returns an error. The error fails the whole XR, not just the collection, and it only shows up once a second item with the same name is added.
+
+Upstream kro composes both items.
+
 ### Resource scope is inferred
 
 Upstream kro asks the API server whether each kind is namespaced. function-kro can't ask, so it infers scope from the ResourceGraph: every kind a namespaced XR composes or references is namespaced, and under a cluster-scoped XR a kind is namespaced only if a template or external ref sets a namespace on it.
