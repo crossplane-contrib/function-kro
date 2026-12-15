@@ -34,7 +34,6 @@ import (
 	fnv1 "github.com/crossplane/function-sdk-go/proto/v1"
 	"github.com/crossplane/function-sdk-go/request"
 	"github.com/crossplane/function-sdk-go/resource"
-	"github.com/crossplane/function-sdk-go/resource/composite"
 	"github.com/crossplane/function-sdk-go/response"
 
 	input "github.com/crossplane-contrib/function-kro/input/v1alpha1"
@@ -210,8 +209,10 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 	}
 
 	// Process all resources in dependency order, generating the desired
-	// composed resources.
+	// composed resources. We start from the XR status earlier steps in the
+	// pipeline set, and our patches to the XR's status merge over it.
 	e := executor.NewCrossplane(xr, rm, observed, required)
+	e.Status, _ = req.GetDesired().GetComposite().GetResource().AsMap()["status"].(map[string]any)
 	err = e.Apply(ctx, rt)
 
 	// Ask Crossplane to fetch the external resources this run referenced. A
@@ -251,17 +252,8 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		return rsp, nil
 	}
 
-	// Build a minimal desired XR containing only the status paths declared in
-	// the ResourceGraph. This is critical for SSA - we must only include fields
-	// we want to own.
-	dxr := &composite.Unstructured{Object: map[string]any{}}
-	dxr.SetAPIVersion(xr.GetAPIVersion())
-	dxr.SetKind(xr.GetKind())
-	if len(e.Status) > 0 {
-		dxr.Object["status"] = e.Status
-	}
-	if err := response.SetDesiredCompositeResource(rsp, &resource.Composite{Resource: dxr}); err != nil {
-		response.Fatal(rsp, errors.Wrap(err, "cannot set desired composite resource"))
+	if err := setDesiredCompositeResource(rsp, req, xr, e.Status); err != nil {
+		response.Fatal(rsp, err)
 		return rsp, nil
 	}
 
@@ -604,6 +596,38 @@ func templateNodeFor(p *compiler.Program, name string) (string, *compiler.Node) 
 		return id, n
 	}
 	return "", nil
+}
+
+// setDesiredCompositeResource sets the desired XR to the one earlier steps in
+// the pipeline returned, with the supplied status. Crossplane only uses the
+// desired XR from the last step, so if we dropped theirs, Crossplane would
+// remove whatever they set. We don't start from the observed XR, because
+// Crossplane server-side applies the desired XR, and we'd take ownership of
+// every field in it.
+func setDesiredCompositeResource(rsp *fnv1.RunFunctionResponse, req *fnv1.RunFunctionRequest, xr *unstructured.Unstructured, status map[string]any) error {
+	dxr, err := request.GetDesiredCompositeResource(req)
+	if err != nil {
+		return errors.Wrap(err, "cannot get desired composite resource")
+	}
+	dxr.Resource.SetAPIVersion(xr.GetAPIVersion())
+	dxr.Resource.SetKind(xr.GetKind())
+	if len(status) > 0 {
+		dxr.Resource.Object["status"] = status
+	}
+
+	// GetDesiredCompositeResource doesn't read the readiness an earlier step
+	// set, so we copy it over ourselves.
+	// TODO(jbw976): Remove this once function-sdk-go's
+	// GetDesiredCompositeResource reads readiness, and we've bumped to that
+	// version: https://github.com/crossplane/function-sdk-go/issues/412
+	switch req.GetDesired().GetComposite().GetReady() { //nolint:exhaustive // anything else leaves it unspecified
+	case fnv1.Ready_READY_TRUE:
+		dxr.Ready = resource.ReadyTrue
+	case fnv1.Ready_READY_FALSE:
+		dxr.Ready = resource.ReadyFalse
+	}
+
+	return errors.Wrap(response.SetDesiredCompositeResource(rsp, dxr), "cannot set desired composite resource")
 }
 
 // setAuthorConditions evaluates the conditions block of the ResourceGraph's

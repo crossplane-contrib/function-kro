@@ -53,7 +53,9 @@ type Crossplane struct {
 
 	// Status is the desired XR status, merged from every patch to the XR's
 	// status, including the one KRO adds for a ResourceGraph's status block.
-	// Fields whose data is still pending are left out.
+	// Fields whose data is still pending are left out. Set it before Apply to
+	// start from an existing status, such as the one earlier steps in the
+	// pipeline set, and patches merge over it.
 	Status map[string]any
 
 	// What emitTemplate returned for each node, by node name. markReady uses it
