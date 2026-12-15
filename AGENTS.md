@@ -66,8 +66,9 @@ Crossplane RunFunctionRequest
 │       external refs, publish observed state into scope           │
 │     - CheckReadiness                                             │
 │     - keep existing resources that can't be processed this run   │
-│  7. Build XR status from patches to the XR's status, and set     │
-│     author conditions (runtime.newCondition) on the XR           │
+│  7. Merge patches to the XR's status over the desired XR from    │
+│     earlier pipeline steps, and set author conditions            │
+│     (runtime.newCondition) on the XR                             │
 └──────────────────────────────────────────────────────────────────┘
     ↓
 Crossplane RunFunctionResponse (desired resources + XR status)
@@ -332,7 +333,7 @@ ExternalRef resources reference existing cluster resources without creating them
 
 ### Server-Side Apply (SSA) Compatibility
 
-Desired composed resources contain only the fields their templates render, so we never claim ownership of provider-defaulted fields during SSA. The desired XR contains only the status fields the input declares and could resolve. See `spec-desired-ssa.md` for the original design spec (note: the spec references older API names like `GetRenderedResource`; the implementation evolved since).
+Desired composed resources contain only the fields their templates render, so we never claim ownership of provider-defaulted fields during SSA. The desired XR is the one earlier pipeline steps returned, plus the status fields the input declares and could resolve. We never start from the observed XR. See `spec-desired-ssa.md` for the original design spec (note: the spec references older API names like `GetRenderedResource`; the implementation evolved since).
 
 ### Two-Path Schema Resolution
 

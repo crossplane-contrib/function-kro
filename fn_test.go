@@ -70,7 +70,14 @@ var (
 				"bucketARN": {"type": "string"},
 				"region": {"type": "string"},
 				"regionCount": {"type": "integer"},
-				"port": {"x-kubernetes-int-or-string": true}
+				"port": {"x-kubernetes-int-or-string": true},
+				"info": {
+					"type": "object",
+					"properties": {
+						"bucketName": {"type": "string"},
+						"owner": {"type": "string"}
+					}
+				}
 			}
 		}`)
 
@@ -698,6 +705,137 @@ func TestRunFunction(t *testing.T) {
 							}`),
 						},
 						Resources: map[string]*fnv1.Resource{
+							"bucket": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "s3.aws.upbound.io/v1beta1",
+									"kind": "Bucket",
+									"metadata": {},
+									"spec": {
+										"forProvider": {
+											"region": "us-west-2"
+										}
+									}
+								}`),
+							},
+						},
+					},
+				},
+			},
+		},
+		"DesiredStateFromEarlierStepsPreserved": {
+			reason: "The desired XR and composed resources earlier pipeline steps returned should be kept, with our status merged over the XR's status",
+			args: args{
+				req: &fnv1.RunFunctionRequest{
+					Meta: &fnv1.RequestMeta{Tag: "test", Capabilities: []fnv1.Capability{fnv1.Capability_CAPABILITY_CAPABILITIES, fnv1.Capability_CAPABILITY_REQUIRED_SCHEMAS}},
+					Input: resource.MustStructJSON(`{
+						"apiVersion": "kro.fn.crossplane.io/v1alpha1",
+						"kind": "ResourceGraph",
+						"resources": [{
+							"id": "bucket",
+							"template": {
+								"apiVersion": "s3.aws.upbound.io/v1beta1",
+								"kind": "Bucket",
+								"metadata": {},
+								"spec": {
+									"forProvider": {
+										"region": "us-west-2"
+									}
+								}
+							}
+						}],
+						"status": {
+							"bucketName": "${schema.spec.bucketName}",
+							"info": {
+								"bucketName": "${schema.spec.bucketName}"
+							}
+						}
+					}`),
+					Observed: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"name": "test-bucket"},
+								"spec": {
+									"bucketName": "my-bucket"
+								}
+							}`),
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"labels": {"team": "a"}},
+								"status": {
+									"bucketName": "earlier-bucket",
+									"region": "us-east-1",
+									"info": {
+										"owner": "team-a"
+									}
+								}
+							}`),
+							ConnectionDetails: map[string][]byte{"password": []byte("secret")},
+							Ready:             fnv1.Ready_READY_TRUE,
+						},
+						Resources: map[string]*fnv1.Resource{
+							"earlier": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"data": {"from": "earlier-step"}
+								}`),
+							},
+						},
+					},
+					RequiredSchemas: map[string]*fnv1.Schema{
+						"example.crossplane.io/v1, Kind=XBucket": schemaXBucket,
+						"s3.aws.upbound.io/v1beta1, Kind=Bucket": schemaBucket,
+					},
+				},
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "test", Ttl: durationpb.New(response.DefaultTTL)},
+					Requirements: &fnv1.Requirements{
+						Schemas: map[string]*fnv1.SchemaSelector{
+							"example.crossplane.io/v1, Kind=XBucket": {
+								ApiVersion: "example.crossplane.io/v1",
+								Kind:       "XBucket",
+							},
+							"s3.aws.upbound.io/v1beta1, Kind=Bucket": {
+								ApiVersion: "s3.aws.upbound.io/v1beta1",
+								Kind:       "Bucket",
+							},
+						},
+					},
+					Desired: &fnv1.State{
+						Composite: &fnv1.Resource{
+							Resource: resource.MustStructJSON(`{
+								"apiVersion": "example.crossplane.io/v1",
+								"kind": "XBucket",
+								"metadata": {"labels": {"team": "a"}},
+								"status": {
+									"bucketName": "my-bucket",
+									"region": "us-east-1",
+									"info": {
+										"bucketName": "my-bucket",
+										"owner": "team-a"
+									}
+								}
+							}`),
+							ConnectionDetails: map[string][]byte{"password": []byte("secret")},
+							Ready:             fnv1.Ready_READY_TRUE,
+						},
+						Resources: map[string]*fnv1.Resource{
+							"earlier": {
+								Resource: resource.MustStructJSON(`{
+									"apiVersion": "v1",
+									"kind": "ConfigMap",
+									"data": {"from": "earlier-step"}
+								}`),
+							},
 							"bucket": {
 								Resource: resource.MustStructJSON(`{
 									"apiVersion": "s3.aws.upbound.io/v1beta1",
