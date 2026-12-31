@@ -92,6 +92,11 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		return rsp, nil
 	}
 
+	if err := rejectSchemaID(nodes); err != nil {
+		response.Fatal(rsp, err)
+		return rsp, nil
+	}
+
 	// Collect all GVKs we need schemas for, which is the XR and every template,
 	// patch and external ref, including those in nested graphs.
 	xrGVK := schema.FromAPIVersionAndKind(oxr.Resource.GetAPIVersion(), oxr.Resource.GetKind())
@@ -287,6 +292,18 @@ func graphNodes(rgd *v1alpha1.ResourceGraphDefinition, g *input.Graph) ([]v1alph
 		return nil, errors.Wrap(err, "cannot translate resource graph")
 	}
 	return translated.Spec.Nodes, nil
+}
+
+// rejectSchemaID returns an error if the input has its own node named `schema`,
+// the ID we give the XR. It's reserved in nested graphs too, because KRO could
+// type check a nested node with that ID as if it were the XR.
+func rejectSchemaID(nodes []v1alpha1.Node) error {
+	return walkNodes(nodes, "", func(path string, n *v1alpha1.Node) error {
+		if n.ID == rgdadapter.SchemaNodeID {
+			return errors.Errorf("node %q: the ID %q is reserved for the XR, give this node a different ID", path, n.ID)
+		}
+		return nil
+	})
 }
 
 // dynamicGVKNode returns the ID of the first node whose apiVersion or kind is

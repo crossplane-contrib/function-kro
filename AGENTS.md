@@ -153,7 +153,7 @@ type Graph struct {
 
 What differs from a kro Graph:
 
-- The XR is a node named `schema`, so a Graph reads it as `${schema.spec...}`, like a ResourceGraph.
+- The XR is a node named `schema`, so a Graph reads it as `${schema.spec...}`, like a ResourceGraph. No other node can have the ID `schema`, including in nested graphs.
 - A `patch` can only set the XR's status. A function can't patch anything else.
 
 A Graph allows CEL in `apiVersion` and `kind`, as kro's does. A ResourceGraph rejects it, as kro does for an RGD.

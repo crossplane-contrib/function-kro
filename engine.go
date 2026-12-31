@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8sjson "k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/apiserver/pkg/cel/openapi/resolver"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
@@ -162,7 +163,9 @@ func walkNodes(nodes []v1alpha1.Node, prefix string, fn func(path string, n *v1a
 			continue
 		}
 		sub := v1alpha1.GraphSpec{}
-		if err := k8sjson.Unmarshal(n.Graph.Raw, &sub); err != nil {
+		// Decode it the way KRO does. Other decoders treat key case and
+		// unknown keys differently, so we'd miss nodes that KRO runs.
+		if err := yaml.UnmarshalStrict(n.Graph.Raw, &sub); err != nil {
 			return errors.Wrapf(err, "cannot unmarshal graph %q", path)
 		}
 		if err := walkNodes(sub.Nodes, path+"/", fn); err != nil {
