@@ -643,8 +643,9 @@ func setAuthorConditions(log logging.Logger, rsp *fnv1.RunFunctionResponse, rt *
 	// which a function doesn't compute, so we approximate them from this run.
 	// GraphResolved is always True, because we only get here once the graph has
 	// compiled and run without a hard error. ResourcesReady and Ready are True
-	// once every resource is ready. InstanceManaged is about KRO's own
-	// finalizers and labels, so we leave it out.
+	// once every resource is ready. We leave out InstanceManaged, which is about
+	// KRO's own finalizers and labels, and WatchesHealthy, because Crossplane
+	// does the watching and doesn't tell us whether its watches are healthy.
 	builtins := []v1alpha1.Condition{
 		{Type: v1alpha1.InstanceConditionTypeGraphResolved, Status: metav1.ConditionTrue},
 		{Type: v1alpha1.InstanceConditionTypeResourcesReady, Status: status},
