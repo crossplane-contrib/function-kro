@@ -85,7 +85,7 @@ Upstream kro lets an RGD author define a condition named `Ready` with `runtime.n
 
 ### `runtime.condition` reads approximations of kro's built-in conditions
 
-function-kro doesn't compute kro's built-in instance conditions, so `runtime.condition(schema, '<type>')` reads approximations instead: `GraphResolved` is always `True`, `ResourcesReady` and `Ready` are `True` when every resource that isn't excluded by `includeWhen` is ready, and `InstanceManaged` is empty.
+function-kro doesn't compute kro's built-in instance conditions, so `runtime.condition(schema, '<type>')` reads approximations instead: `GraphResolved` is always `True`, `ResourcesReady` and `Ready` are `True` when every resource that isn't excluded by `includeWhen` is ready, and `InstanceManaged` and `WatchesHealthy` are empty. Crossplane does the watching, so function-kro doesn't know whether the watches are healthy.
 
 ### Author conditions read `schema.spec` without format types
 
