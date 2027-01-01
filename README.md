@@ -71,7 +71,8 @@ spec:
 use the node kinds an RGD doesn't have: `def` nodes that compute a value once,
 nested `graph` nodes that group resources under one ID, and CEL in a resource's
 `apiVersion` or `kind`. Templates read the XR as `${schema.spec...}`, the same
-as in a `ResourceGraph`.
+as in a `ResourceGraph`. The ID `schema` is reserved for the XR, so no other node
+can use it, including in nested graphs.
 
 ```yaml
     input:

@@ -654,9 +654,9 @@ Switch the `WebApp` to `prod`:
 kubectl patch webapp.example.crossplane.io/my-webapp --type=merge -p '{"spec":{"environment":"prod"}}'
 ```
 
-The `def` node now gives both tiers 3 replicas and 512Mi. While the backend
-scales up, the frontend waits on it, but its existing resources stay in place,
-and so does the WebApp's status:
+The `def` node now gives both tiers 3 replicas and 512Mi. The frontend only
+waits for the backend when it's first created, so this time both tiers scale up
+together. The WebApp's status stays in place:
 ```shell
 kubectl get statefulset,deployment -l example.crossplane.io/app=my-webapp -o custom-columns='KIND:.kind,RESOURCE-NAME:.metadata.annotations.crossplane\.io/composition-resource-name,REPLICAS:.spec.replicas,MEMORY:.spec.template.spec.containers[0].resources.limits.memory'
 ```

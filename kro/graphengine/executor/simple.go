@@ -41,6 +41,7 @@ import (
 
 	expv1alpha1 "github.com/kubernetes-sigs/kro/api/v1alpha1"
 	"github.com/kubernetes-sigs/kro/pkg/applyset"
+	"github.com/kubernetes-sigs/kro/pkg/features"
 	"github.com/kubernetes-sigs/kro/pkg/graphengine/compiler"
 	"github.com/kubernetes-sigs/kro/pkg/graphengine/runtime"
 	"github.com/kubernetes-sigs/kro/pkg/graphengine/watchrouter"
@@ -112,6 +113,9 @@ type Simple struct {
 	// Nil outside an Apply walk; the post-apply validateAppliedIdentities check
 	// remains as a backstop.
 	identityClaims *identityClaimSet
+	// unwatched collects the watches skipped by skipWatchForIdentity during one
+	// Apply walk. Created and shared the same way as identityClaims.
+	unwatched *unwatchedSet
 	// OnToleratedRejection, when non-nil, is invoked for each collection item
 	// whose UPDATE was rejected as Invalid/BadRequest on an existing object and
 	// tolerated. It is observational: the live object is kept and the node still
@@ -129,6 +133,36 @@ type Simple struct {
 type identityClaimSet struct {
 	mu    sync.Mutex
 	owner map[string]string // identity key -> qualified node ID that claimed it
+}
+
+// unwatchedSet is the per-Apply set of skipped watches, deduplicated by GVR
+// and namespace. Safe for the parallel patch and collection walks.
+type unwatchedSet struct {
+	mu    sync.Mutex
+	items []Unwatched
+}
+
+func (u *unwatchedSet) add(gvr schema.GroupVersionResource, namespace string, err error) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, it := range u.items {
+		if it.GVR == gvr && it.Namespace == namespace {
+			return
+		}
+	}
+	u.items = append(u.items, Unwatched{GVR: gvr, Namespace: namespace, Err: err})
+}
+
+func (u *unwatchedSet) list() []Unwatched {
+	if u == nil {
+		return nil
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.items)
 }
 
 // claim records that qualifiedNodeID intends to write the object identified by
@@ -250,7 +284,10 @@ func (s *Simple) Apply(ctx context.Context, rt *runtime.Runtime, w watchrouter.W
 	if s.identityClaims == nil {
 		child := *s
 		child.identityClaims = &identityClaimSet{owner: map[string]string{}}
-		return child.Apply(ctx, rt, w)
+		child.unwatched = &unwatchedSet{}
+		res, err := child.Apply(ctx, rt, w)
+		res.Unwatched = child.unwatched.list()
+		return res, err
 	}
 
 	var result ApplyResult
@@ -1498,11 +1535,13 @@ func (s *Simple) skipWatchForIdentity(ctx context.Context, gvr schema.GroupVersi
 	if err != nil {
 		log.FromContext(ctx).Info("skipping drift watch: access review inconclusive; drift detection degraded for this GVR",
 			"gvr", gvr.String(), "namespace", namespace, "err", err.Error())
+		s.unwatched.add(gvr, namespace, err)
 		return true
 	}
 	if !allowed {
 		log.FromContext(ctx).Info("skipping drift watch: impersonated ServiceAccount may not watch this GVR; drift detection degraded",
 			"gvr", gvr.String(), "namespace", namespace)
+		s.unwatched.add(gvr, namespace, nil)
 		return true
 	}
 	return false
@@ -1842,11 +1881,17 @@ func (s *Simple) replaceStatus(ctx context.Context, obj, current *unstructured.U
 			live = fresh
 		}
 		liveStatus, _ := live.Object["status"].(map[string]any)
-		next := make(map[string]any, len(rendered)+2)
+		next := make(map[string]any, len(rendered)+4)
 		for k, v := range rendered {
 			next[k] = v
 		}
-		for _, key := range []string{"conditions", "state"} {
+		// Status fields kro owns: the author projection never declares them,
+		// so they must survive the replace.
+		owned := []string{"conditions", "state"}
+		if features.FeatureGate.Enabled(features.GraphRevisionPinning) {
+			owned = append(owned, "graphRevision", "targetGraphRevision")
+		}
+		for _, key := range owned {
 			if v, ok := liveStatus[key]; ok {
 				next[key] = v
 			}

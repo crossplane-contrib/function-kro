@@ -36,7 +36,7 @@ Upstream's rgdadapter types the `schema` variable from the RGD's SimpleSchema. W
 
 The function takes two inputs. A `ResourceGraph` mirrors kro's ResourceGraphDefinition and goes through the rgdadapter. A `Graph` mirrors kro's Graph API, with `def`, `patch` and nested `graph` nodes and CEL in `apiVersion` and `kind`. `engine.go`'s `newRuntime` adds the XR to a Graph as a `schema` def node, as the rgdadapter does for an RGD, and compiles it with the same compiler.
 
-`patches/v0.10.0_PATCHES.md` documents every change we make to upstream code, and `./scripts/diff-upstream-kro.sh` shows them. The "Vendoring Rules" section of `patches/UPGRADE_PROCESS.md` says when to vendor an upstream package, and where code that repeats upstream logic may live.
+`patches/v0.11.0_PATCHES.md` documents every change we make to upstream code, and `./scripts/diff-upstream-kro.sh` shows them. The "Vendoring Rules" section of `patches/UPGRADE_PROCESS.md` says when to vendor an upstream package, and where code that repeats upstream logic may live.
 
 ### Request Processing Flow
 
@@ -91,7 +91,7 @@ internal/schemaresolver/      Resolves OpenAPI schemas from what Crossplane send
     └── combined_resolver.go     Pairs either with built-in Kubernetes types
 ```
 
-Upstream packages we vendor and import are listed in `patches/v0.10.0_PATCHES.md`.
+Upstream packages we vendor and import are listed in `patches/v0.11.0_PATCHES.md`.
 
 ## Codebase Structure
 
@@ -110,7 +110,7 @@ function-kro/
 ├── patches/                 # Upgrade documentation
 │   ├── UPGRADE_PROCESS.md   # Process for upgrading to a new upstream kro release
 │   ├── UPSTREAM_DIFFERENCES.md # How function-kro behaves differently from kro
-│   └── v0.10.0_PATCHES.md   # Current adaptation reference (v0.10.0 baseline)
+│   └── v0.11.0_PATCHES.md   # Current adaptation reference (v0.11.0 baseline)
 ├── package/                 # Crossplane package definition
 ├── example/                 # Usage examples (basic, collections, conditionals, externalref, readiness, omit, core, app, context, conditions, collection-limits, graph)
 ├── scripts/                 # Build scripts (build-local.sh, diff-upstream-kro.sh)
@@ -153,7 +153,7 @@ type Graph struct {
 
 What differs from a kro Graph:
 
-- The XR is a node named `schema`, so a Graph reads it as `${schema.spec...}`, like a ResourceGraph.
+- The XR is a node named `schema`, so a Graph reads it as `${schema.spec...}`, like a ResourceGraph. No other node can have the ID `schema`, including in nested graphs.
 - A `patch` can only set the XR's status. A function can't patch anything else.
 
 A Graph allows CEL in `apiVersion` and `kind`, as kro's does. A ResourceGraph rejects it, as kro does for an RGD.
@@ -351,7 +351,7 @@ The exception is when we're still waiting on Crossplane to fetch an external ref
 
 ## Key Reference Documents
 
-- `patches/v0.10.0_PATCHES.md`: every change we make to upstream kro code, and our code that tracks upstream (the definitive source for what changed from upstream)
+- `patches/v0.11.0_PATCHES.md`: every change we make to upstream kro code, and our code that tracks upstream (the definitive source for what changed from upstream)
 - `patches/UPGRADE_PROCESS.md`: process for upgrading to a new upstream kro release
 - `patches/UPSTREAM_DIFFERENCES.md`: where function-kro behaves differently from upstream kro, and validation it doesn't run
 - `spec-desired-ssa.md` — Original SSA design spec (references older API names; implementation evolved)
@@ -365,7 +365,7 @@ The exception is when we're still waiting on Crossplane to fetch an external ref
 
 Two skills automate the audit process end-to-end:
 
-- **`/audit-patches v<tag>`** — Validates that `patches/v*_PATCHES.md` accurately documents all modifications, additions, and exclusions. Use when checking documentation accuracy or before an upgrade. Current baseline: `v0.10.0`.
+- **`/audit-patches v<tag>`** — Validates that `patches/v*_PATCHES.md` accurately documents all modifications, additions, and exclusions. Use when checking documentation accuracy or before an upgrade. Current baseline: `v0.11.0`.
 - **`/review-kro-adaptations v<tag>`** — Principal-level engineering review of every adaptation. Assesses minimality, correctness, maintainability, and whether a senior engineer would make different choices. Use for code quality assessment.
 
 Both skills use the diff script under the hood, clone upstream once, and produce structured reports.

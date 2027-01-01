@@ -63,7 +63,7 @@ Upstream kro rejects two namespace mistakes that function-kro lets through:
 
 ### `schema` holds the XR
 
-A kro Graph has no `schema` variable. function-kro adds the XR to a Graph input as a node named `schema`, the same way kro does for an RGD, so templates read it as `${schema.spec.region}`. A Graph input can't have its own node named `schema`.
+A kro Graph has no `schema` variable. function-kro adds the XR to a Graph input as a node named `schema`, the same way kro does for an RGD, so templates read it as `${schema.spec.region}`. function-kro reserves the ID `schema` at every depth of a Graph input, where upstream kro allows it. The type function-kro gives the XR could also apply to a node named `schema` in a nested graph, so it rejects one with an error.
 
 ### Patches can only set the XR's status
 
@@ -85,7 +85,7 @@ Upstream kro lets an RGD author define a condition named `Ready` with `runtime.n
 
 ### `runtime.condition` reads approximations of kro's built-in conditions
 
-function-kro doesn't compute kro's built-in instance conditions, so `runtime.condition(schema, '<type>')` reads approximations instead: `GraphResolved` is always `True`, `ResourcesReady` and `Ready` are `True` when every resource that isn't excluded by `includeWhen` is ready, and `InstanceManaged` is empty.
+function-kro doesn't compute kro's built-in instance conditions, so `runtime.condition(schema, '<type>')` reads approximations instead: `GraphResolved` is always `True`, `ResourcesReady` and `Ready` are `True` when every resource that isn't excluded by `includeWhen` is ready, and `InstanceManaged` and `WatchesHealthy` are empty. Crossplane does the watching, so function-kro doesn't know whether the watches are healthy.
 
 ### Author conditions read `schema.spec` without format types
 
@@ -95,7 +95,7 @@ A `runtime.newCondition` expression reads `schema.spec` fields as plain JSON val
 
 Upstream kro validates an RGD when it's created. function-kro skips that step, because it requires upstream code that isn't public. Compiling the graph still catches type errors, unknown references, dependency cycles, duplicate resource IDs, and IDs that aren't valid identifiers. These are accepted by function-kro but rejected by upstream kro:
 
-- Resource IDs kro reserves, such as `instance`. An `instance` resource fails to compile once the ResourceGraph has a status block, with a less obvious error.
+- Resource IDs kro reserves, such as `instance`, except `schema`, which function-kro rejects too. An `instance` resource fails to compile once the ResourceGraph has a status block, with a less obvious error.
 - Resource IDs that aren't lowerCamelCase, such as `MyBucket`.
 - `kro.run/` annotations in templates.
 - A `runtime.newCondition` call missing required keys. function-kro reports it as a warning when it evaluates conditions, rather than rejecting the ResourceGraph.

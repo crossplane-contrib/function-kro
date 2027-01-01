@@ -9,7 +9,7 @@ require (
 	github.com/crossplane/function-sdk-go v0.7.1
 	github.com/gobuffalo/flect v1.0.3
 	github.com/google/go-cmp v0.7.0
-	github.com/kubernetes-sigs/kro v0.10.0
+	github.com/kubernetes-sigs/kro v0.11.0
 	golang.org/x/sync v0.25.0
 	google.golang.org/protobuf v1.36.12
 	k8s.io/api v0.37.4
